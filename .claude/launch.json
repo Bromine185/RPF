@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {"name": "crowd-viewer", "runtimeExecutable": "./crowd", "runtimeArgs": ["view", "--no-browser", "--port", "8765"], "port": 8765}
+  ]
+}

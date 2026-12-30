@@ -1,0 +1,156 @@
+# Graph generator design
+
+Version 4, 31 December 2026. A working document: parts are marked **Agreed**, **Proposed**, **Open** or **Later**.
+
+> ## ⚠️ PROVISIONAL: not fitted to Indian conditions
+>
+> The thresholds and ranges here are starting values. They will change as we get real measurements.
+
+## 1. The idea (Agreed)
+
+**We search over scenarios, not over graphs.** We choose a few settings, run the crowd forward in discrete steps, and let the graphs come out as a result:
+
+> settings → crowd simulation → sequence of graphs → crush label
+
+- **Start extremely simple and build up.** Version one is a plain corridor.
+- **No realistic graphs until there is real data.**
+- **Labels come from the rule** in `reports/Crowd crush threshold evidence.md`, with its warnings.
+- **We work backwards from the crush rule.** Settings are sampled widely, and the rule shows which runs turned dangerous. Dangerous coincidences do not need to be engineered.
+
+## 2. The corridor (Agreed)
+
+| Item | Value |
+|---|---|
+| Length | 100 m |
+| Width | 12 m |
+| Floor area | 1,200 m² |
+| Ends | Both fully open, no bottleneck |
+| Sides | Walls |
+
+Stairs, narrowings and obstacles come later.
+
+**Design rule (Agreed): geometry is a swappable module.** Walls, openings and zones are data that the simulator reads. Adding a layout must not require changes to the movement rules, the graph builder or the labeller.
+
+## 3. Holding zones (Agreed)
+
+A hidden zone sits behind each end, with the same dimensions as the corridor. Nothing is simulated inside. Its only job is to release groups of people into the corridor.
+
+Each zone releases groups in two ways at once:
+
+- **Trickle:** groups arrive at random times.
+- **Burst:** many groups are released in a short window, like a train or bus unloading.
+
+The two ends are set independently. Bursts may overlap by chance.
+
+Settings per end: trickle rate, how often bursts happen, groups per burst, and burst duration. All are **hyperparameters (Agreed)**. Their starting values are guesses.
+
+## 4. Groups (Agreed)
+
+| Item | Decision |
+|---|---|
+| Size | Whole numbers from 1 to 14. Poisson, shifted to start at 1 and capped at 14: size = 1 + Poisson(m). m is a hyperparameter, starting at 1 |
+| Shape | Blob, line or snake |
+| Speed | One speed per group, with a small spread among members |
+| Under crowding | Groups can stretch and squeeze |
+
+**Proposed:** each member feels a soft pull towards the group's shape. The strength of that pull is a setting.
+
+**Walking speed.** Speeds are drawn from a published distribution, not one we make up. The Mina paper has no free-walking distribution, so the stand-in is Weidmann: mean 1.34 m/s, [confirmed second-hand](https://arxiv.org/pdf/physics/0506170). The spread of 0.25 m/s is **not confirmed**; one source reports 0.37 m/s across studies. Both are hyperparameters.
+
+## 5. Movement (Agreed: social force model)
+
+Each person is pushed and pulled by:
+
+1. a pull towards the far end, at their own preferred speed
+2. a push away from nearby people and walls
+3. a contact force once bodies touch
+4. the pull towards their group
+
+This was chosen because congestion and falling outflow can emerge from it, so we do not have to script them. **We must test that it really does this** before trusting any labels.
+
+**What testing changed.** The published settings failed the checks in section 7: people still walked at 1.33 m/s at 7 people/m². Three changes, chosen only to match published experiments, fixed this:
+
+| Change | Why |
+|---|---|
+| People slow down when someone is close ahead (0.5 s gap) | Speed now falls as density rises |
+| People sidestep others closing in from ahead | Opposing streams can form lanes |
+| Weaker personal-space push (200 N, was 2,000 N) | Waiting crowds can pack as tightly as in experiments |
+
+**A limit to remember:** the first rule makes each person slow down in a crowd, so falling flow is partly built into individual behaviour. It is not scripted for the crowd as a whole.
+
+Bodies are circles about 0.35 m across, matching the 0.095 m² footprint assumed in the threshold report. With the usual 0.5 to 0.7 m circles, 6 people/m² would be impossible.
+
+## 6. The graph (Agreed unless marked)
+
+One graph per saved time step.
+
+**Each person is a node with:**
+
+| Feature | Note |
+|---|---|
+| Position | Along and across the corridor |
+| Velocity | Both directions |
+| Group size | A real camera would have to infer this from tracking, so it will be noisy |
+| Direction of travel | Proposed: record which end they are heading for. "With or against the flow" has no clear meaning when the two streams are equal |
+
+**Hidden from the model, kept in the simulator:** body size, preferred speed and forces.
+
+**Left out for now:** height. It can be added later as one more column.
+
+**Edges** link people within a set distance, starting at 1 m.
+
+**Two separate radius settings:**
+
+| Setting | Start | Used for |
+|---|---|---|
+| Edge radius | 1 m | Building the graph. Free to tune |
+| Density radius | 1 m | Labels only. Changing it means re-deriving the 6 people/m² limit |
+
+**Open:** whether edges carry distance and relative velocity. Recommended, because relative velocity shows opposing streams directly.
+
+## 7. Validation (Agreed: required before any label is trusted)
+
+There is no real data yet, so the simulator is tested against published results:
+
+1. **Basics:** a lone walker keeps their preferred speed, and nobody passes through walls or people.
+2. **Speed against density:** speed falls as density rises, roughly along Weidmann's curve.
+3. **Lanes:** two opposing streams sort themselves into lanes.
+4. **Narrow gap:** throughput is close to published experiments.
+5. **Dense regime:** flow falls once local density passes about 6 people/m², as at Mina, without being scripted.
+
+Passing shows agreement with published experiments, not with Indian stations. Only our own footage can show that.
+
+### Results so far (31 December 2026)
+
+Checks 1 to 5 pass (`./crowd check` and the unit tests). First sweep, 12 random three-minute scenarios per layout:
+
+| Highest level | Open corridor | 3 m gap |
+|---|---|---|
+| Normal | 6 | 0 |
+| Congested | 3 | 0 |
+| Critical | 3 | 6 |
+| Crush state | 0 | 6 |
+
+> ### ⚠️ KNOWN PROBLEM: do not trust the crush runs at the gap yet
+>
+> With heavy traffic in both directions, a 3 m gap locks up completely and nobody gets through. One-way crowds pass at about 80 people per 30 seconds. A 5 m gap also locked up after about two minutes; an 8 m gap did not within two and a half. The research found that total deadlock appears mostly in simulations, not in experiments. Real people take turns and squeeze past, and the model does not. **This must be fixed, and a two-way gap check added, before these labels are used for training.**
+
+## 8. Things to watch
+
+- **The plain corridor may rarely produce a crush.** With open ends nothing holds people back, so the likeliest danger is two opposing streams jamming. If few runs reach the crush label, that is a useful baseline, not a failure. It would mean we need the first bottleneck.
+- **12 m is wide.** The Akashi footbridge deck was 6 m. A narrower corridor would jam more easily.
+- **A 1 m edge does not see the whole density calculation.** People within 1 m carry only about 63% of the weight in the density formula, so the model would need to pass information across more than one link.
+- **What happens when the entrance is full?** Proposed: groups wait in the holding zone, and we count how many are waiting.
+
+## 9. Later
+
+- **Safe, savable and lost positions.** A position is lost when a crush follows even if entry is stopped after tau minutes, tau being the time staff need to act. The moment a position goes from savable to lost is the point of no return. To find it, run each scenario twice: once untouched, and once with entry stopped after tau minutes. Tau is unknown; the research found no measured value.
+- **Two-stage search.** A fast stage that only counts people per zone, then individual people only near the boundary between safe and lost.
+- **More knobs:** stair width, blockages, two-way capacity loss, people already on the bridge.
+- **Heat.** No measured effect on the crush threshold was found, so any range would be invented.
+- **Camera errors:** missed people and jittery positions, added after labelling.
+
+## 10. Still to decide
+
+1. Whether edges carry distance and relative velocity (recommended)
+2. Time between saved graphs (starting at 1 second)
