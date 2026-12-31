@@ -70,6 +70,36 @@ class T(unittest.TestCase):
         flow, pause, share = two_way_gap(Config(), 3.0, start=5, stop=15)
         self.assertLess(pause, 5); self.assertGreater(share, 0.2); self.assertGreater(flow, 0.3)
 
+    def test_compiled_forces_match_numpy(self):
+        from unittest import mock
+        from . import fast, sim
+        from .validate import packed
+        if fast._kernel is None:
+            self.skipTest("no C compiler")
+        for g in (narrowing(), corridor(30, 4, periodic=True)):
+            for follow, lam in ((False, 1.0), (True, 0.3)):
+                c = Config(); c.forces.noise = 0; c.forces.follow_oncoming = follow; c.forces.anisotropy = lam
+                s = packed(g, c, 8.0, 0.5)
+                for _ in range(100): s.step()
+                a, over = s.acceleration(), s.max_overlap
+                with mock.patch.object(sim, "pair_forces", lambda *_: None):
+                    b = s.acceleration()
+                self.assertGreater(over, 0); self.assertAlmostEqual(over, s.max_overlap, places=12)
+                self.assertLess(np.abs(a - b).max(), 1e-8 * np.abs(b).max())
+
+    def test_dataset_resumes_and_rebuilds_links(self):
+        import os, tempfile
+        from unittest import mock
+        from .dataset import generate, scenario
+        from .graph import load
+        with tempfile.TemporaryDirectory() as d, mock.patch("crowdsim.dataset.low_battery", return_value=False):
+            generate(d, 1, 0.5, 1); f = os.path.join(d, "run-100000.npz"); t = os.path.getmtime(f)
+            rows = generate(d, 2, 0.5, 1)
+            self.assertEqual((len(rows), os.path.getmtime(f)), (2, t))
+            n, e, a = load(f, 29); n2, e2, a2 = to_graph(np.column_stack([n[:, 0] * 0, n[:, :4], n[:, 5], n[:, 0] * 0, n[:, 4]]))
+            self.assertGreater(e.shape[1], 0); self.assertTrue((e == e2).all() and (a == a2).all())
+        self.assertEqual({scenario(k)[3] for k in range(200)}, {"train", "val", "test", "test-new-gap"})
+
     def test_graph(self):
         f = crowd(1, 0, 10); n, e, a = to_graph(f, 1.01)
         self.assertEqual(n.shape, (len(f), 6)); self.assertEqual(e.shape[1], len(a))

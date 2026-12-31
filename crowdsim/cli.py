@@ -74,14 +74,18 @@ def main(argv=None):
         q.add_argument("--layout", choices=LAYOUTS, default="corridor")
         q.add_argument("--gap", type=float, default=3.0, help="gap width in metres, for the narrowing layout")
         q.add_argument("--minutes", type=float, default=3.0)
+    t = sub.add_parser("dataset", help="make many varied runs for training; can be stopped and resumed")
+    t.add_argument("--runs", type=int, default=1000); t.add_argument("--minutes", type=float, default=6.0)
+    t.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    t.add_argument("--folder", default=os.path.join(DATA, "train-v2"))
     sub.add_parser("list", help="show saved runs")
     w = sub.add_parser("show", help="summarise a saved run"); w.add_argument("name")
     sub.add_parser("check", help="test the simulator against published results")
     a = p.parse_args(argv)
-    if a.cmd in ("run", "sweep"):
+    if a.cmd in ("run", "sweep", "dataset"):
         if not 0.5 <= a.minutes <= 60:
             p.error("--minutes must be between 0.5 and 60")
-        if not 0.8 <= a.gap <= 12:
+        if a.cmd != "dataset" and not 0.8 <= a.gap <= 12:
             p.error("--gap must be between 0.8 and 12 metres")
 
     if a.cmd == "view":
@@ -114,6 +118,10 @@ def main(argv=None):
         for k, text in enumerate(LEVELS):
             print(f"  {k} {text:<12}{sum(x['max_level'] == k for x in rows):>4}")
         print(f"Details: {out}\n{WARNING}")
+    elif a.cmd == "dataset":
+        from .dataset import generate
+        generate(a.folder, a.runs, a.minutes, a.workers)
+        print(WARNING)
     elif a.cmd == "list":
         files = sorted(f for f in os.listdir(DATA) if f.endswith(".npz")) if os.path.isdir(DATA) else []
         if not files:

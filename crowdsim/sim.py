@@ -1,6 +1,7 @@
 """Social force simulation (numpy + scipy only)."""
 import numpy as np
 from scipy.spatial import cKDTree
+from .fast import pair_forces
 from .release import schedule
 
 COLS = ("id", "x", "y", "vx", "vy", "direction", "group", "group_size")
@@ -94,7 +95,13 @@ class Simulation:
         f = np.zeros((n, 2))
         pr = self._neighbours()
         self.max_overlap = 0.0
-        if len(pr):
+        quick = pair_forces(pr, self.pos, self.vel, e, self.dir, self.r, F, m,
+                            self.g.length if self.g.periodic else 0.0) if len(pr) else None
+        if quick:
+            f, gap, self.max_overlap = quick
+            if F.headway > 0:
+                want = np.minimum(want, gap / F.headway)
+        elif len(pr):                                   # the same in numpy: slower, easier to read
             i, j = pr[:, 0], pr[:, 1]
             d = self.pos[i] - self.pos[j]
             if self.g.periodic:
