@@ -7,8 +7,9 @@ from .geometry import corridor, narrowing
 from .graph import save
 from .labels import label
 from .sim import Simulation
+from .station import StationSimulation, trichy
 
-LAYOUTS = ("corridor", "narrowing")
+LAYOUTS = ("corridor", "narrowing", "trichy")
 LEVELS = ("Normal", "Congested", "Critical", "Crush state", "Severe")
 # setting: ((guessed low, guessed high), command-line name, meaning)
 SETTINGS = {
@@ -46,11 +47,15 @@ def clean_name(name):
     return re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:60] or "run"
 
 
+def make_layout(layout, gap=3.0):
+    return trichy() if layout == "trichy" else corridor() if layout == "corridor" else narrowing(gap=gap)
+
+
 def run_one(name, cfg, layout, gap, minutes, folder, progress=None):
     """Simulate, label, save. Returns a summary row."""
     t0, name = time.time(), clean_name(name)
-    g = corridor() if layout == "corridor" else narrowing(gap=gap)
-    s = Simulation(g, cfg)
+    g = make_layout(layout, gap)
+    s = (StationSimulation if layout == "trichy" else Simulation)(g, cfg)
     times, frames, waiting = s.run(minutes * 60, progress=progress and (lambda x: progress(0.9 * x)))
     level, m = label(times, frames, g, cfg.labels)
     os.makedirs(folder, exist_ok=True)
@@ -77,4 +82,4 @@ def write_summary(rows, path):
 
 
 def layout_of(meta):
-    return corridor() if meta["layout"] == "corridor" else narrowing(gap=meta["gap"])
+    return make_layout(meta["layout"], meta["gap"])

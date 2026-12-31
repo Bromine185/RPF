@@ -31,6 +31,8 @@ Stairs, narrowings and obstacles come later.
 
 **Design rule (Agreed): geometry is a swappable module.** Walls, openings and zones are data that the simulator reads. Adding a layout must not require changes to the movement rules, the graph builder or the labeller.
 
+**Trichy station (added 31 December 2026).** A second kind of layout: rectangles joined by openings, with each person walking a route to a goal. It has real positions, but estimated widths and guessed passenger demand. The simplifications are listed on `Trichy station geometry.svg`. It needed changes beyond the geometry module: people now carry a goal, stairs slow them down, and the labeller measures flow along each stair or platform. The corridor and gap layouts are unaffected. **It also jams on the bridge under two-way traffic, so the known problem in section 7 must be fixed before its crush labels are used.**
+
 ## 3. Holding zones (Agreed)
 
 A hidden zone sits behind each end, with the same dimensions as the corridor. Nothing is simulated inside. Its only job is to release groups of people into the corridor.

@@ -51,6 +51,35 @@ def gross_flow(frames, k, back, x, width, seconds):
     return n / (seconds / 60) / width
 
 
+def part_window(frames, k, back):
+    """The last frames joined up and sorted by person, in time order."""
+    a = np.concatenate(frames[max(0, k - back):k + 1])
+    return a[np.argsort(a[:, 0], kind="stable")]
+
+
+def part_flow(a, part, at, seconds):
+    """As gross_flow, for one rectangle of a branching layout: people whose last
+    crossing state of the line across it differs from their first."""
+    q, lo, hi = part["axis"], part["rect"][1 - part["axis"]], part["rect"][3 - part["axis"]]
+    u, v = a[:, 1 + q], a[:, 2 - q]
+    hit = (a[1:, 0] == a[:-1, 0]) & ((u[1:] < at) != (u[:-1] < at))
+    mid = (v[1:] + v[:-1]) / 2
+    hit &= (mid > lo - 0.3) & (mid < hi + 0.3)
+    _, n = np.unique(a[1:, 0][hit], return_counts=True)
+    return (n % 2).sum() / (seconds / 60) / (hi - lo)
+
+
+def _part_counts(xy, geom, area):
+    """People per m2 in slices of about `area` m2 along every part."""
+    where, out = geom.locate(xy) if len(xy) else np.zeros(0, int), []
+    for i, p in enumerate(geom.parts):
+        q, r = p["axis"], p["rect"]
+        size = (r[2] - r[0]) * (r[3] - r[1])
+        e = np.linspace(r[q], r[q + 2], max(1, round(size / area)) + 1)
+        out.append(np.histogram(np.clip(xy[where == i, q], r[q], r[q + 2]), e)[0] / (size / (len(e) - 1)))
+    return np.concatenate(out)
+
+
 def _sustained(flag, need):
     """Mark whole stretches of True lasting at least `need` frames (from their start)."""
     out, start = np.zeros(len(flag), bool), None
@@ -85,16 +114,20 @@ def label(times, frames, geom, L):
     fr = lambda s: int(np.ceil(s / step - 1e-9))
     peak, area, flow = np.zeros(n), np.zeros(n), np.full(n, np.nan)
     zone, q6, q8 = np.zeros(n), [], []
+    parts = getattr(geom, "parts", None)
     dx = L.zone_area / geom.width
     edges = np.linspace(0, geom.length, max(1, round(geom.length / dx)) + 1)
-    counts = np.zeros((n, len(edges) - 1))
+    counts = np.zeros((n, len(edges) - 1)) if not parts else \
+        np.array([_part_counts(f[:, 1:3], geom, L.zone_area) for f in frames])
     zarea = np.array([(edges[1] - edges[0]) * max(geom.width_at((a + b) / 2), .1) for a, b in zip(edges, edges[1:])])
     back = fr(L.flow_window)
     for k, f in enumerate(frames):
         xy = f[:, 1:3]
-        counts[k] = np.histogram(xy[:, 0], edges)[0] / zarea
+        if not parts:
+            counts[k] = np.histogram(xy[:, 0], edges)[0] / zarea
         rho = local_density(xy, geom, L.density_radius)
         peak[k] = rho.max(initial=0)
+        window = None
         for lim, store in ((L.crush_density, q6), (L.severe_density, q8)):
             good = []
             for m, a in patches(xy, rho, lim, L.patch_link, L.patch_area):
@@ -104,9 +137,16 @@ def label(times, frames, geom, L):
                 # Before a full window has passed, flow cannot be judged.
                 if times[k] < L.flow_window:
                     continue
-                q = gross_flow(frames, k, back, x, geom.width_at(x), L.flow_window)
+                cap = L.reference_capacity
+                if parts:
+                    p = parts[np.bincount(geom.locate(xy[m])).argmax()]
+                    window = part_window(frames, k, back) if window is None else window
+                    q = part_flow(window, p, xy[m, p["axis"]].mean(), L.flow_window)
+                    cap = L.stair_capacity if p["kind"] == "stair" else cap
+                else:
+                    q = gross_flow(frames, k, back, x, geom.width_at(x), L.flow_window)
                 flow[k] = np.nanmin([flow[k], q])
-                if q <= L.breakdown_ratio * L.reference_capacity:
+                if q <= L.breakdown_ratio * cap:
                     good.append(set(f[m, 0].astype(int)))
             store.append(good)
     zone = counts.max(1)

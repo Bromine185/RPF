@@ -11,6 +11,8 @@ examples:
   ./crowd view                            open the visual viewer in your browser
   ./crowd run --preset two-trains         simulate one scenario
   ./crowd run --layout narrowing --gap 2 --left-trickle 80
+  ./crowd run --layout trichy --preset one-train    Trichy station, one busy platform
+  ./crowd map                             draw the Trichy station geometry
   ./crowd sweep --runs 20                 simulate many random scenarios
   ./crowd list                            show saved runs
   ./crowd show two-trains                 see when a saved run became dangerous
@@ -32,7 +34,7 @@ def clock(s):
 def report(path):
     d = np.load(path); t, lev = d["times"], d["level"]
     sizes = np.diff(d["node_ptr"])
-    print(f"\n{os.path.basename(path)[:-4]}: {clock(t[-1])} simulated, up to {sizes.max()} people in the corridor")
+    print(f"\n{os.path.basename(path)[:-4]}: {clock(t[-1])} simulated, up to {sizes.max()} people inside")
     print(f"  Highest level        {lev.max()} - {LEVELS[lev.max()]}")
     print(f"  Peak local density   {d['label_peak_density'].max():.1f} people/m2 (crush limit 6)")
     print(f"  Most people waiting  {d['waiting'].max()} outside, with no room to enter")
@@ -66,7 +68,7 @@ def main(argv=None):
     r.add_argument("--seed", type=int, default=0, help="change this for a different random crowd")
     for end in ("left", "right"):
         for key, (_, flag, text) in SETTINGS.items():
-            r.add_argument(f"--{end}-{flag}", dest=f"{end}_{key}", type=float, metavar="N", help=f"{end} end: {text}")
+            r.add_argument(f"--{end}-{flag}", dest=f"{end}_{key}", type=float, metavar="N", help=f"{end} end (trichy: {'off trains' if end == 'left' else 'from the street'}): {text}")
     s = sub.add_parser("sweep", help="simulate many random scenarios")
     s.add_argument("--runs", type=int, default=20); s.add_argument("--first-seed", type=int, default=0)
     s.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
@@ -74,6 +76,7 @@ def main(argv=None):
         q.add_argument("--layout", choices=LAYOUTS, default="corridor")
         q.add_argument("--gap", type=float, default=3.0, help="gap width in metres, for the narrowing layout")
         q.add_argument("--minutes", type=float, default=3.0)
+    sub.add_parser("map", help="draw the Trichy station geometry as an SVG")
     sub.add_parser("list", help="show saved runs")
     w = sub.add_parser("show", help="summarise a saved run"); w.add_argument("name")
     sub.add_parser("check", help="test the simulator against published results")
@@ -114,6 +117,9 @@ def main(argv=None):
         for k, text in enumerate(LEVELS):
             print(f"  {k} {text:<12}{sum(x['max_level'] == k for x in rows):>4}")
         print(f"Details: {out}\n{WARNING}")
+    elif a.cmd == "map":
+        from .stationmap import draw
+        print("Saved", draw(os.path.join(os.path.dirname(DATA), "design", "Trichy station geometry.svg")))
     elif a.cmd == "list":
         files = sorted(f for f in os.listdir(DATA) if f.endswith(".npz")) if os.path.isdir(DATA) else []
         if not files:

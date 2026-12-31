@@ -48,7 +48,7 @@ table{border-collapse:collapse;width:100%}td,th{padding:5px 0;text-align:left;bo
 <h1>Crowd simulator</h1>
 <form id="form">
 <label for="preset">Start from</label><select id="preset"></select>
-<div class="field"><label for="layout">Layout</label><select id="layout"><option value="corridor">Open corridor, 100 × 12 m</option><option value="narrowing">Corridor with a narrow gap</option></select></div>
+<div class="field"><label for="layout">Layout</label><select id="layout"><option value="corridor">Open corridor, 100 × 12 m</option><option value="narrowing">Corridor with a narrow gap</option><option value="trichy">Trichy station</option></select></div>
 <div class="field" id="gapbox" hidden><div class="slide"><span>Gap width</span><b></b><input type="range" id="gap" min="1" max="12" step="0.5" value="3" data-unit=" m" aria-label="Gap width in metres"></div></div>
 <div id="ends"></div>
 <div class="field two"><div><label for="minutes">Minutes</label><input id="minutes" type="number" min="0.5" max="15" step="0.5" value="2"></div>
@@ -76,14 +76,14 @@ table{border-collapse:collapse;width:100%}td,th{padding:5px 0;text-align:left;bo
 </div>
 <div class="grid">
 <div class="card chart"><h3>Highest local density, people/m²</h3><canvas id="c1"></canvas></div>
-<div class="card chart"><h3>People in the corridor</h3><canvas id="c2"></canvas></div>
+<div class="card chart"><h3>People inside</h3><canvas id="c2"></canvas></div>
 <div class="card"><h3>Is this a crush state right now?</h3><table id="why"></table><p class="small">All three must hold together, in the same place, for 30 seconds. The label is dated back to when that started.</p></div>
 <div class="card"><h3>Alert level over time</h3><canvas id="c3" style="cursor:pointer"></canvas><div class="key" id="lkey"></div></div>
 </div></div></main></div>
 <div class="tip" id="tip" hidden></div>
 <script>
 const $=id=>document.getElementById(id),css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const ICON=['✓','1','2','3','4'];let S,R=null,P=null,t=0,playing=false,mode='dir',centre=50,last=0,C={},drag=false;
+const ICON=['✓','1','2','3','4'];let S,R=null,P=null,t=0,playing=false,mode='dir',centre=50,cy=6,last=0,C={},drag=false;
 const mmss=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 const api=async(u,o)=>{const r=await fetch(u,o),j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j};
 const post=(u,b={})=>api(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
@@ -95,10 +95,10 @@ function fit(c,h){const d=devicePixelRatio||1,w=c.clientWidth;if(c.width!=Math.r
 function slider(id,text,range){const step=range[1]>5?5:.1;return `<div class="slide"><span>${text}</span><b></b><input type="range" id="${id}" min="0" max="${range[1]}" step="${step}" aria-label="${text}"></div>`}
 function showValues(){document.querySelectorAll('.slide').forEach(s=>{const i=s.querySelector('input');s.querySelector('b').textContent=(+i.value)+(i.dataset.unit||'')})}
 const NAMES={trickle_groups_per_min:'Groups per minute',bursts_per_min:'Bursts per minute',burst_groups:'Groups per burst',burst_duration:'Seconds to unload'};
-function preset(){const p=S.presets[$('preset').value];for(const e of ['left','right'])for(const k in S.settings)$(e+k).value=p[e][k];$('name').value=$('preset').value+($('layout').value=='narrowing'?'-gap':'');showValues()}
+function preset(){const p=S.presets[$('preset').value];for(const e of ['left','right'])for(const k in S.settings)$(e+k).value=p[e][k];$('name').value=$('preset').value+({narrowing:'-gap',trichy:'-trichy'}[$('layout').value]||'');const st=$('layout').value=='trichy';$('hleft').textContent=st?'Getting off trains':'From the left';$('hright').textContent=st?'Coming from the street':'From the right';showValues()}
 async function setup(){S=await api('/api/setup');
  $('preset').innerHTML=Object.keys(S.presets).map(p=>`<option value="${p}">${p[0].toUpperCase()+p.slice(1).replace('-',' ')}</option>`).join('');$('preset').value='rush';
- $('ends').innerHTML=[['left','From the left','l'],['right','From the right','r']].map(([e,n,c])=>`<div class="end ${c}"><h3>${n}</h3>${Object.keys(S.settings).map(k=>slider(e+k,NAMES[k],S.settings[k].range)).join('')}</div>`).join('');
+ $('ends').innerHTML=[['left','From the left','l'],['right','From the right','r']].map(([e,n,c])=>`<div class="end ${c}"><h3 id="h${e}">${n}</h3>${Object.keys(S.settings).map(k=>slider(e+k,NAMES[k],S.settings[k].range)).join('')}</div>`).join('');
  $('lkey').innerHTML=S.levels.map((n,i)=>`<span>${badge(i)} ${n}</span>`).join('');preset();
  $('preset').onchange=preset;$('layout').onchange=()=>{$('gapbox').hidden=$('layout').value!='narrowing';preset()};document.querySelector('form').addEventListener('input',showValues);
  const r=await list();const j=await api('/api/job');if(j.state=='running')poll();if(r.length)open(r[0].name)}
@@ -113,8 +113,8 @@ async function poll(){$('job').hidden=false;$('go').disabled=true;
   if(j.state!='running'){if(j.state=='failed')fail('The simulation stopped with an error. Try different settings.');if(j.state=='done'){await list();await open(j.name)}break}await new Promise(r=>setTimeout(r,400))}}
  catch(x){fail(x)}$('job').hidden=true;$('go').disabled=false}
 async function open(name){fail();try{const i=await api(`/api/run/${name}/info`),r=await fetch(`/api/run/${name}/people`);P=new Float32Array(await r.arrayBuffer());R=i;R.name=name;
- R.count=R.ptr.slice(1).map((p,k)=>p-R.ptr[k]);R.index=[];t=0;playing=true;centre=R.length/2;$('empty').hidden=true;$('view').hidden=false;$('seek').max=R.times.at(-1);
- $('title').textContent=`${name} · ${R.meta.layout=='corridor'?'open corridor':R.meta.gap+' m gap'} · seed ${R.meta.config.seed}`;
+ R.count=R.ptr.slice(1).map((p,k)=>p-R.ptr[k]);R.index=[];t=0;playing=true;centre=R.length/2;cy=R.width/2;R.st=R.meta.layout=='trichy';key();if(R.st){centre=437;cy=80}$('empty').hidden=true;$('view').hidden=false;$('seek').max=R.times.at(-1);
+ $('title').textContent=`${name} · ${R.st?'Trichy station':R.meta.layout=='corridor'?'open corridor':R.meta.gap+' m gap'} · seed ${R.meta.config.seed}`;
  document.querySelectorAll('.runs button').forEach(b=>b.setAttribute('aria-current',b.dataset.name==name))}catch(x){fail(x)}}
 // ---- people at time t (blended between saved graphs) ----
 const at=()=>{const st=R.times[1]-R.times[0]||1;const k=Math.min(Math.floor(t/st+1e-6),R.times.length-1);return[k,Math.min(t/st-k,1)]};
@@ -122,18 +122,18 @@ function ids(k){if(!R.index[k]){const m=new Map;for(let i=R.ptr[k];i<R.ptr[k+1];
 function people(){const[k,a]=at(),out=[],n=k+1<R.times.length?ids(k+1):null;for(let i=R.ptr[k];i<R.ptr[k+1];i++){const q=i*8,j=n&&n.get(P[q]);let x=P[q+1],y=P[q+2];if(j!==undefined&&n){x+=(P[j*8+1]-x)*a;y+=(P[j*8+2]-y)*a}out.push([x,y,q])}return out}
 const shade=r=>r<2?C.d0:r<4?C.d1:r<6?C.d2:C.d3;const colour=q=>mode=='dir'?(P[q+6]>0?C.right:C.left):shade(P[q+7]);
 let view={};
-function scene(ppl){const[g,w]=fit($('scene'),$('scene').clientWidth*($('scene').clientWidth<600?.86:.42)),span=w<600?14:30,s=w/span,h=$('scene').clientHeight,top=(h-R.width*s)/2;
- const c=Math.max(span/2,Math.min(R.length-span/2,centre)),X=x=>(x-c)*s+w/2,Y=y=>y*s+top;view={X,Y,s,c,span,w};
+function scene(ppl){const[g,w]=fit($('scene'),$('scene').clientWidth*($('scene').clientWidth<600?.86:.42)),span=(w<600?14:30)*(R.st?2:1),s=w/span,h=$('scene').clientHeight,top=h/2-cy*s;
+ const c=Math.max(span/2,Math.min(R.length-span/2,centre)),X=x=>(x-c)*s+w/2,Y=y=>y*s+top;view={X,Y,s,c,span,w,h};
  g.fillStyle=C.floor;for(const f of R.floor)g.fillRect(X(f[0]),Y(f[1]),(f[2]-f[0])*s,(f[3]-f[1])*s);
- const vis=ppl.filter(p=>Math.abs(p[0]-c)<span/2+1);
+ const vis=ppl.filter(p=>Math.abs(p[0]-c)<span/2+1&&Math.abs(p[1]-cy)<h/s/2+1);
  if($('links').checked){const r=R.meta.config.edge_radius,cell=new Map;vis.forEach((p,i)=>{const k=Math.floor(p[0]/r)+','+Math.floor(p[1]/r);(cell.get(k)||cell.set(k,[]).get(k)).push(i)});g.strokeStyle=C.link;g.lineWidth=1;g.beginPath();
   vis.forEach((p,i)=>{const cx=Math.floor(p[0]/r),cy=Math.floor(p[1]/r);for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)for(const j of cell.get((cx+a)+','+(cy+b))||[])if(j>i){const q=vis[j];if((p[0]-q[0])**2+(p[1]-q[1])**2<=r*r){g.moveTo(X(p[0]),Y(p[1]));g.lineTo(X(q[0]),Y(q[1]))}}});g.stroke()}
  const rad=Math.max(2,.175*s);g.lineWidth=1.5;for(const[x,y,q]of vis){g.beginPath();g.arc(X(x),Y(y),rad,0,7);g.fillStyle=colour(q);g.fill();if(P[q+7]>=6){g.strokeStyle=C.l3;g.lineWidth=2.5;g.stroke()}
   const v=Math.hypot(P[q+3],P[q+4]);if(v>.1){g.strokeStyle=C.surface;g.lineWidth=1.5;g.beginPath();g.moveTo(X(x),Y(y));g.lineTo(X(x)+P[q+3]/v*rad*.85,Y(y)+P[q+4]/v*rad*.85);g.stroke()}}
  g.strokeStyle=C.wall;g.lineWidth=3;g.beginPath();for(const l of R.walls){g.moveTo(X(l[0]),Y(l[1]));g.lineTo(X(l[2]),Y(l[3]))}g.stroke();
- g.fillStyle=C.ink2;g.font='11px system-ui';g.textAlign='left';g.fillText(`${(c-span/2).toFixed(0)} m to ${(c+span/2).toFixed(0)} m`,8,Y(R.width)-8)}
+ g.fillStyle=C.ink2;g.font='11px system-ui';g.textAlign='left';g.fillText(`${(c-span/2).toFixed(0)} m to ${(c+span/2).toFixed(0)} m`,8,R.st?h-8:Y(R.width)-8);for(const p of (R.parts||[]).filter(p=>p.kind!='landing')){const r=p.rect,x=Math.max(X(r[0]),0)+6,y=Math.max(Y(r[1]),0)+14;if(x<Math.min(X(r[2]),w)-30&&y<Y(r[3])&&y>0&&y<h){g.font='600 11px system-ui';g.fillText(p.name,x,y)}}}
 function overview(ppl){const w0=$('over').clientWidth,[g,w,h]=fit($('over'),Math.max(26,w0*R.width/R.length)),s=w/R.length;g.fillStyle=C.floor;for(const f of R.floor)g.fillRect(f[0]*s,f[1]*s,(f[2]-f[0])*s,(f[3]-f[1])*s);
- for(const[x,y,q]of ppl){g.fillStyle=colour(q);g.fillRect(x*s-1,y*s-1,2,2)}g.strokeStyle=C.ink;g.lineWidth=2;g.strokeRect((view.c-view.span/2)*s+1,1,view.span*s-2,h-2)}
+ for(const[x,y,q]of ppl){g.fillStyle=colour(q);g.fillRect(x*s-1,y*s-1,2,2)}g.strokeStyle=C.ink;g.lineWidth=2;R.st?g.strokeRect((view.c-view.span/2)*s,(cy-view.h/view.s/2)*s,view.span*s,view.h/view.s*s):g.strokeRect((view.c-view.span/2)*s+1,1,view.span*s-2,h-2)}
 function chart(id,series,lines){const[g,w,h]=fit($(id),150),L=34,B=20,T=10,n=series.length,max=Math.max(...series,...lines.map(l=>l[0]*1.1),1),top=max>20?Math.ceil(max/50)*50:Math.ceil(max/2)*2;
  const X=k=>L+(w-L-8)*k/Math.max(n-1,1),Y=v=>h-B-(h-B-T)*v/top;g.font='11px system-ui';g.fillStyle=C.ink2;g.lineWidth=1;g.strokeStyle=C.grid;
  for(let i=0;i<=2;i++){const v=top*i/2;g.beginPath();g.moveTo(L,Y(v));g.lineTo(w-8,Y(v));g.stroke();g.textAlign='right';g.fillText(v,L-6,Y(v)+4)}
@@ -147,9 +147,9 @@ let shown=-1;
 function text(){const[k]=at(),l=R.level[k],m=S.limits;$('clock').textContent=mmss(t)+' / '+mmss(R.times.at(-1));if(document.activeElement!=$('seek')||playing)$('seek').value=t;$('play').textContent=playing?'Pause':'Play';if(shown===R.name+k)return;shown=R.name+k;
  $('pill').innerHTML=badge(l)+' '+S.levels[l];const f=R.patch_flow[k],cap=m.breakdown_ratio*m.reference_capacity,ok=b=>b?'Yes':'No';
  $('why').innerHTML=`<tr><th>Condition</th><th>Now</th><th>Limit</th><th>Met?</th></tr><tr><td>Local density</td><td>${R.peak_density[k].toFixed(1)}</td><td>≥ ${m.crush_density} /m²</td><td>${ok(R.peak_density[k]>=m.crush_density)}</td></tr><tr><td>Size of that patch</td><td>${R.patch_area[k].toFixed(1)}</td><td>≥ ${m.patch_area} m²</td><td>${ok(R.patch_area[k]>=m.patch_area)}</td></tr><tr><td>Flow past it</td><td>${f==null?'–':f.toFixed(0)}</td><td>≤ ${cap} /min/m</td><td>${f==null?'–':ok(f<=cap)}</td></tr><tr><td>Waiting to enter</td><td>${R.waiting[k]}</td><td></td><td></td></tr>`}
-function key(){$('key').innerHTML=(mode=='dir'?[['--right','Walking right'],['--left','Walking left']]:[['--d0','Under 2 /m²'],['--d1','2 to 4'],['--d2','4 to 6'],['--d3','6 or more']]).map(([c,n])=>`<span><i style="background:var(${c})"></i>${n}</span>`).join('')+'<span><i style="box-shadow:inset 0 0 0 2.5px var(--l3)"></i>Local density 6 or more</span>'}
+function key(){$('key').innerHTML=(mode=='dir'?R&&R.st?[['--right','Got off a train'],['--left','Came from the street']]:[['--right','Walking right'],['--left','Walking left']]:[['--d0','Under 2 /m²'],['--d1','2 to 4'],['--d2','4 to 6'],['--d3','6 or more']]).map(([c,n])=>`<span><i style="background:var(${c})"></i>${n}</span>`).join('')+'<span><i style="box-shadow:inset 0 0 0 2.5px var(--l3)"></i>Local density 6 or more</span>'}
 function draw(now){const dt=Math.min((now-last)/1000,.1);last=now;if(R){if(playing){t+=dt*+$('rate').value;if(t>=R.times.at(-1)){t=R.times.at(-1);playing=false}}
- const ppl=people();if($('follow').checked&&!drag){let b=null;for(const p of ppl)if(!b||P[p[2]+7]>P[b[2]+7])b=p;if(b&&P[b[2]+7]>1.5)centre+=(b[0]-centre)*Math.min(1,dt*1.5)}
+ const ppl=people();if($('follow').checked&&!drag){let b=null;for(const p of ppl)if(!b||P[p[2]+7]>P[b[2]+7])b=p;if(b&&P[b[2]+7]>1.5){const a=Math.min(1,dt*1.5);centre+=(b[0]-centre)*a;if(R.st)cy+=(b[1]-cy)*a}}
  scene(ppl);overview(ppl);chart('c1',R.peak_density,[[6,'Crush limit 6'],[8,'Severe 8']]);chart('c2',R.count,[]);levels();text()}requestAnimationFrame(draw)}
 // ---- interaction ----
 const seekTo=(c,e,L)=>{const r=$(c).getBoundingClientRect();t=Math.max(0,Math.min(1,(e.clientX-r.left-L)/(r.width-L-8)))*R.times.at(-1)};
@@ -157,10 +157,10 @@ const tip=(e,s)=>{const b=$('tip');b.hidden=!s;if(s){b.textContent=s;b.style.lef
 for(const[c,L,f]of [['c1',34,k=>R.peak_density[k].toFixed(1)+' people/m²'],['c2',34,k=>R.count[k]+' people'],['c3',4,k=>'Level '+R.level[k]+': '+S.levels[R.level[k]]]]){
  $(c).onpointerdown=e=>{playing=false;seekTo(c,e,L);$(c).setPointerCapture(e.pointerId)};
  $(c).onpointermove=e=>{if(e.buttons)seekTo(c,e,L);const r=$(c).getBoundingClientRect(),k=Math.round(Math.max(0,Math.min(1,(e.clientX-r.left-L)/(r.width-L-8)))*(R.times.length-1));tip(e,f(k)+'\n'+mmss(R.times[k]))};$(c).onpointerleave=e=>tip(e)}
-const move=e=>{const r=$('over').getBoundingClientRect();centre=Math.max(view.span/2,Math.min(R.length-view.span/2,(e.clientX-r.left)/r.width*R.length))};
+const move=e=>{const r=$('over').getBoundingClientRect();centre=Math.max(view.span/2,Math.min(R.length-view.span/2,(e.clientX-r.left)/r.width*R.length));if(R.st)cy=Math.max(0,Math.min(R.width,(e.clientY-r.top)/r.height*R.width))};
 $('over').onpointerdown=e=>{drag=true;$('follow').checked=false;$('over').setPointerCapture(e.pointerId);move(e)};$('over').onpointermove=e=>drag&&move(e);$('over').onpointerup=$('over').onpointercancel=()=>drag=false;
 $('scene').onpointermove=e=>{const r=$('scene').getBoundingClientRect();let b=null,d=.45;for(const p of people()){const x=Math.hypot(view.X(p[0])-(e.clientX-r.left),view.Y(p[1])-(e.clientY-r.top))/view.s;if(x<d){d=x;b=p}}
- if(!b)return tip(e);const q=b[2];tip(e,`Person ${P[q]}\nSpeed ${Math.hypot(P[q+3],P[q+4]).toFixed(2)} m/s, heading ${P[q+6]>0?'right':'left'}\nGroup of ${P[q+5]}\nLocal density ${P[q+7].toFixed(1)} people/m²`)};$('scene').onpointerleave=e=>tip(e);
+ if(!b)return tip(e);const q=b[2];tip(e,`Person ${P[q]}\nSpeed ${Math.hypot(P[q+3],P[q+4]).toFixed(2)} m/s, ${R.st?(P[q+6]>0?'got off a train':'came from the street'):'heading '+(P[q+6]>0?'right':'left')}\nGroup of ${P[q+5]}\nLocal density ${P[q+7].toFixed(1)} people/m²`)};$('scene').onpointerleave=e=>tip(e);
 const toggle=()=>{if(t>=R.times.at(-1))t=0;playing=!playing};$('play').onclick=toggle;$('seek').oninput=()=>{playing=false;t=+$('seek').value};
 $('mode').onclick=e=>{if(!e.target.dataset.m)return;mode=e.target.dataset.m;for(const b of $('mode').children)b.setAttribute('aria-pressed',b==e.target);key()};
 addEventListener('keydown',e=>{if(!R||/INPUT|SELECT|BUTTON/.test(document.activeElement.tagName))return;if(e.key==' '){e.preventDefault();toggle()}if(e.key=='ArrowRight')t=Math.min(t+1,R.times.at(-1));if(e.key=='ArrowLeft')t=Math.max(t-1,0)});
