@@ -112,9 +112,9 @@ Stages 1 to 5 come to about 4.0 million parameters, counted by hand. The version
 
 Neither forecast was told about arrivals. Section 6a has the fair comparison.
 
-> ### ⚠️ BLOCKER: we have no crush examples
+> ### Crush examples now exist
 >
-> The open corridor produced none, and since the two-way lock-up was fixed the gap layouts produce none either: dense jams form but keep moving. Self-supervised training can go ahead. **The crush readout cannot be trained or tested yet.** Until then, the readout can only target density, flow and the critical level.
+> None of these 24 corridor runs reached crush. In the first 126 six-minute training runs, 38 did, all at gaps. The crush readout can now be trained, with the warnings in the generator design, section 7. It has not been yet.
 
 ## 6. How we decide whether it works
 
@@ -172,8 +172,7 @@ The version without the graph encoder, about 1 million parameters. 64 open-corri
 ## 7. Order of work
 
 1. ~~Train the version without the graph encoder, and check λ = 0.~~ Done, section 6a.
-2. ~~Fix the two-way gap.~~ Done, but it left no crush examples at all. Settle the crush rule or find scenarios that break down.
-   Then retrain on the new runs: the results in section 6a used the old movement rules.
+2. ~~Fix the two-way gap.~~ Done. Next, retrain on the new runs, which include crushes: the results in section 6a used the old movement rules.
 3. Improve warnings, not only averages: train the readout on crowded patches directly.
 4. Blur the arrivals to what train times could really tell us, and rerun.
 5. Compare with CTM once it exists.

@@ -141,12 +141,23 @@ First sweep of 12 random three-minute scenarios per layout, before and after. Th
 | Critical | 3 | 2 | 6 | 6 |
 | Crush state | 0 | 0 | 6 | 0 |
 
-> ### ⚠️ STILL OPEN: no run reaches the crush state
+### Crushes appear in longer runs
+
+An earlier version of this section said that no run reaches the crush state. That was wrong: it rested on three-minute sweeps and only 8 longer runs. In the first 126 six-minute training runs, 38 (30%) reach crush or severe, all at gaps. The crush rule was not changed.
+
+**They are not the old lock-up.** Checked on the first 40 crush runs:
+
+| Check | Result |
+|---|---|
+| Fewest people crossing in any 30 s after the crush starts | 15 |
+| Typical flow through the gap | 0.76 people/s/m, against 1.00 in the minute before |
+| Smaller direction's share of the crossings | 22 to 50% |
+
+> ### ⚠️ STILL UNVERIFIED
 >
-> - **The earlier crushes were probably mostly the lock-up.** None has appeared since, including in 8 six-minute runs.
-> - **The jams are large and dense but keep moving.** Patches of over 300 m² sit above 6 people/m² for minutes, with typical flow of 27 to 38 people/min/m. The rule needs 20 or less for 30 s.
-> - **The answer depends on a number we chose.** Breakdown at 0.5 of capacity gives no crushes in the five densest six-minute runs. At 0.7, the top of the range in the threshold report, three of the five pass 30 s. We have not changed the rule.
-> - **Two-way flow through a gap is unverified.** It is 39 to 47% below one-way flow. Corridor experiments lose 6 to 37%, and ours loses 17 to 27% there. We found no experiment for a gap between two waiting crowds.
+> - **Two-way flow through a gap** is 39 to 47% below one-way flow. Corridor experiments lose 6 to 37%, and ours loses 17 to 27% there. We found no experiment for a gap between two waiting crowds. If the model is too slow here, it makes crushes too easily.
+> - **No crush clears before its run ends**, so the data says nothing about recovery.
+> - **How often crushes happen means nothing.** The scenario ranges are guesses.
 
 ### Training set
 

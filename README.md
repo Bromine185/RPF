@@ -4,7 +4,7 @@ Simulates crowds in a corridor and turns every second into a labelled graph.
 
 > **⚠️ PROVISIONAL: the crush thresholds are not fitted to Indian conditions.** They will change as real measurements arrive.
 
-> **⚠️ STILL OPEN:** no run reaches the crush state since two-way crowds stopped locking up at a gap. Dense jams form, but keep moving. See the design doc, section 7.
+> **⚠️ UNVERIFIED:** two-way flow through a gap may be too slow, which would make crushes too common. See the design doc, section 7.
 
 Needs Python 3 with numpy and scipy.
 
