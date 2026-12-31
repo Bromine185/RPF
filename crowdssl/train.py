@@ -14,13 +14,14 @@ from .evaluate import baselines, horizons, score, starts
 from .model import CONTEXT, ROLLOUT, Model, patches_with_people, ssl_loss
 
 TRAIN, VAL, TEST = np.arange(0, 40), np.arange(40, 48), np.arange(48, 64)   # whole runs
-OUT, LONG = "data/ssl", "data/ssl-long"                          # 4-minute runs; 8-minute runs
+OUT = "data/ssl"
 COUNT = 10.0                                                    # people per patch, to scale targets
 
 
-def dataset(folder="data", out=OUT):
-    """Grids of the 64 corridor runs, cached after the first call."""
-    f = os.path.join(out, "grids.npz")
+def dataset(out=OUT):
+    """Grids of the 64 corridor runs, cached after the first call. The first set of runs is in data/;
+    any other set shares a folder with its results."""
+    folder, f = "data" if out == OUT else out, os.path.join(out, "grids.npz")
     if not os.path.exists(f):
         paths = [os.path.join(folder, f"corridor-{k:04d}.npz") for k in range(64)]
         gone = [p for p in paths if not os.path.exists(p)]
@@ -97,11 +98,11 @@ def main(argv=None):
     p.add_argument("--split", choices=("val", "test"), default="val", help="use val while choosing settings")
     p.add_argument("--load", help="score these saved weights instead of training")
     p.add_argument("--init", help="start training from these saved weights, to fine-tune")
-    p.add_argument("--long", action="store_true", help="use the 8-minute runs and score up to 300 s")
+    p.add_argument("--folder", default=OUT, help="which set of runs to use; results go there too")
+    p.add_argument("--rollout", type=int, default=ROLLOUT, help="5 s steps rolled forward in training")
     p.add_argument("--name"); a = p.parse_args(argv)
     name = a.name or f"{a.mode}-lam{a.lam}-dim{a.dim}-lab{a.labelled}-s{a.seed}"
-    out = LONG if a.long else OUT
-    G, A = dataset(LONG if a.long else "data", out); scored = dict(val=VAL, test=TEST)[a.split]
+    out = a.folder; G, A = dataset(out); scored = dict(val=VAL, test=TEST)[a.split]
     t0, result = time.time(), dict(args=vars(a))
     if a.mode == "baselines":
         for n, runs in (("all", TRAIN), ("few", TRAIN[:a.labelled])):
@@ -120,11 +121,11 @@ def main(argv=None):
         warm = max(1, steps // 20)
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda k: min((k + 1) / warm, .5 + .5 * np.cos(np.pi * k / max(steps, 1))))
         for k in range(steps):
-            model.train(); g, arr = batch(G, A, runs, a.batch, gen)
+            model.train(); g, arr = batch(G, A, runs, a.batch, gen, CONTEXT + a.rollout)
             if a.mode == "ssl":
                 loss, e, r = ssl_loss(model, g, arr, a.lam)
             else:
-                pred = model.rollout(model.encode(g[:, :CONTEXT]), arr[:, CONTEXT - 1:-1], ROLLOUT)
+                pred = model.rollout(model.encode(g[:, :CONTEXT]), arr[:, CONTEXT - 1:-1], a.rollout)
                 want = F.avg_pool2d(g[:, CONTEXT:, 0], 4) * 16 / COUNT
                 loss = F.mse_loss(head(pred.flatten(0, 1))[:, 0], want.flatten(0, 1)); e = loss.detach(); r = e * 0
             opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step()

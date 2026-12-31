@@ -49,6 +49,7 @@ class PhysicsGuided(nn.Module):
         self.moves = nn.Conv2d(width, 2 * (MOVES + 1), 1)       # per direction: where to go, and room to enter
         nn.init.zeros_(self.moves.weight)                       # starts as average walking, then learns corrections
         nn.init.zeros_(self.moves.bias)
+        self.register_buffer("scale", torch.tensor(SCALE)[:, None, None] * 16, persistent=False)
         self.register_buffer("ahead", torch.arange(-BACK, AHEAD + 1.).repeat_interleave(3).view(-1, 1, 1))
         self.register_buffer("aside", torch.tensor([-1., 0, 1]).repeat(BACK + 1 + AHEAD).view(-1, 1, 1))
         self.register_buffer("kernels", torch.eye(MOVES).view(MOVES, 1, BACK + 1 + AHEAD, 3))
@@ -79,18 +80,18 @@ class PhysicsGuided(nn.Module):
         B, ones = len(right), torch.ones_like(right)
         outside = torch.cat([due / 20, waiting / 100], 1)[:, :, None, None].expand(B, 4, 25, 3)
         state = self.mix(torch.cat([state, torch.stack([right / COUNT, left / COUNT, ones], 1), outside], 1))
-        r, l = self.moves(state).chunk(2, 1)
         walk = self.usual_walk((right + left) / PATCH ** 2)
-        r, l = (torch.cat([q[:, :MOVES] + walk, q[:, MOVES:] + USUAL_ROOM], 1) for q in (r, l))
-        right, wait_r, out_r = self.advance(right, waiting[:, 0], r[:, :MOVES], r[:, MOVES])
-        l = l.flip(2)                                           # people walking left see the corridor mirrored
-        left, wait_l, out_l = self.advance(left.flip(1), waiting[:, 1], l[:, :MOVES], l[:, MOVES])
-        return state, right, left.flip(1), torch.stack([wait_r, wait_l], 1), torch.stack([out_r, out_l], 1)
+        r, l = self.moves(state).chunk(2, 1)
+        # Both directions move in one batch, which is faster. People walking left see the corridor mirrored.
+        logits = torch.cat([r, l.flip(2)])
+        people, waiting, gone = self.advance(torch.cat([right, left.flip(1)]), waiting.T.flatten(),
+                                             logits[:, :MOVES] + torch.cat([walk, walk.flip(2)]), logits[:, MOVES] + USUAL_ROOM)
+        right, left = people.chunk(2)
+        return state, right, left.flip(1), waiting.view(2, B).T, gone.view(2, B).T
 
     def begin(self, context):
         """Hidden state, people walking right, people walking left, and the estimated queues."""
-        scale = context.new_tensor(SCALE)[:, None, None] * 16
-        seen = (context / scale).flatten(1, 2)
+        seen = (context / self.scale).flatten(1, 2)
         state = self.read(torch.cat([seen, torch.ones_like(seen[:, :1])], 1))
         ends = torch.cat([state[:, :, :ENTRY].mean((2, 3)), state[:, :, -ENTRY:].mean((2, 3))], 1)
         people, net = context[:, -1, 0], context[:, -1, 3]

@@ -4,13 +4,14 @@ import numpy as np
 
 NAMES = {"untrained": "Untrained, frozen", "sup": "Trained on labels", "ssl": "Self-supervised, frozen",
          "tune": "Self-supervised, then fine-tuned", "xgb": "XGBoost", "gru": "GRU", "tcn": "TCN",
-         "physics": "Physics-guided"}
+         "physics": "Physics-guided", "ssl60": "Self-supervised to 60 s, frozen", "sup60": "Trained on labels to 60 s",
+         "tune60": "Self-supervised to 60 s, then fine-tuned"}
 # (method, compared with, labelled runs)
 COMPARISONS = [("ssl", "Linear regression", "all"), ("ssl", "sup", "all"), ("ssl", "Linear regression", "few"),
                ("ssl", "sup", "few"), ("tune", "sup", "few"), ("ssl", "untrained", "all")]
 COMPARISONS += [(m, other, "all") for m in ("xgb", "gru", "tcn") for other in ("sup", "ssl")]
 COMPARISONS += [(m, other, "few") for m in ("xgb", "gru", "tcn") for other in ("sup", "tune")]
-COMPARISONS += [("physics", other, n) for n in ("all", "few") for other in ("xgb", "gru", "sup")]
+COMPARISONS += [("physics", other, n) for n in ("all", "few") for other in ("xgb", "gru", "ssl", "tune", "sup", "ssl60", "tune60", "sup60")]
 
 
 def load(folder="data/ssl"):

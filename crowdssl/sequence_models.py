@@ -103,9 +103,14 @@ def forecast_runs(model, patches, arrivals, runs, every):
     return torch.stack(predicted), torch.stack(truth)
 
 
-def train_and_score(build, patches, arrivals, train_runs, scored_runs, seed):
-    """build(future_steps) makes a model called as model(context, arrivals). Train on every future step at once, keep the version that is best on the validation
-    runs, and return its scores as {seconds ahead: score}."""
+def train_and_score(build, patches, arrivals, train_runs, scored_runs, seed, replay=False):
+    """Train on every future step at once, keep the version that is best on the validation
+    runs, and return its scores as {seconds ahead: score}.
+
+    build(future_steps) makes a model called as model(context, arrivals). replay records the
+    model's GPU work once and replays it, which is about 4 times faster for models made of
+    many small operations. It needs every tensor the model uses to be on the GPU.
+    """
     device = "cuda" if torch.cuda.is_available() else "cpu"
     patches, arrivals = torch.as_tensor(patches).to(device), torch.as_tensor(arrivals).to(device)
     train_runs = torch.as_tensor(train_runs)
@@ -115,6 +120,9 @@ def train_and_score(build, patches, arrivals, train_runs, scored_runs, seed):
     model = build(max(steps)).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), 1e-3, weight_decay=1e-2)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, TRAIN_STEPS)
+    if replay and device == "cuda":
+        example = patches.new_zeros(BATCH, CONTEXT, 4, *GRID), arrivals.new_zeros(BATCH, max(steps), 2)
+        torch.cuda.make_graphed_callables(model, example)       # used in training only; scoring runs normally
     best_error, best_weights = np.inf, None
     for step in range(1, TRAIN_STEPS + 1):
         model.train()
