@@ -41,7 +41,7 @@ nodes, edge_index, edge_attr = load("data/two-trains.npz", 60)   # the graph at 
 
 ## Forecaster
 
-`crowdssl/` learns to forecast the crowd up to 60 s ahead from unlabelled runs. Early proof of concept: the published results are for head counts only. It can now also be trained to warn of a crush, but that has **no results yet**. See `design/SSL architecture.md`, sections 6a and 6b. The crush rule is **provisional and not fitted to Indian conditions**. Also needs PyTorch.
+`crowdssl/` learns to forecast the crowd up to 60 s ahead from unlabelled runs. Early proof of concept. On simulated corridors like those in training, it warned of all 21 test crushes 30 to 60 s ahead when every training run was labelled. Self-supervised pre-training **did not improve** on training with labels alone, and false alarms rise for gap widths it has not seen. See `design/SSL architecture.md`, sections 6a and 6b. The crush rule is **provisional and not fitted to Indian conditions**. Also needs PyTorch.
 
 ```
 ./crowd dataset --runs 3000                            the runs it learns from

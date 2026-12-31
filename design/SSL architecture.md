@@ -1,6 +1,6 @@
 # Self-supervised architecture
 
-Version 2, 31 December 2026. A working document: parts are marked **Agreed**, **Proposed** or **Open**. The version without the graph encoder is built and tested (section 6a). The graph encoder is not built.
+Version 3, 1 January 2027. A working document: parts are marked **Agreed**, **Proposed** or **Open**. The version without the graph encoder is built and tested (sections 6a and 6b). The graph encoder is not built.
 
 > ## ⚠️ PROVISIONAL: not fitted to Indian conditions
 >
@@ -114,7 +114,7 @@ Neither forecast was told about arrivals. Section 6a has the fair comparison.
 
 > ### Crush examples now exist
 >
-> None of these 24 corridor runs reached crush. In the first 126 six-minute training runs, 38 did, all at gaps. The crush readout can now be trained, with the warnings in the generator design, section 7. It has not been yet.
+> None of these 24 corridor runs reached crush. In the first 126 six-minute training runs, 38 did, all at gaps. The crush readout has now been trained on 627 such runs (section 6b), with the warnings in the generator design, section 7.
 
 ## 6. How we decide whether it works
 
@@ -171,9 +171,9 @@ The version without the graph encoder, about 1 million parameters. 64 open-corri
 
 The code has since moved on to the new runs. To repeat these results, use commit `e42fd1c`.
 
-## 6b. Second round: first 627 runs, with gaps and crushes (planned, no results yet)
+## 6b. Second round: first 627 runs, with gaps and crushes (1 January 2027)
 
-Written before any test run was scored.
+The plan and the pass mark below were written before any test run was scored. The results follow them.
 
 **What changed.** The model now sees the floor, so it knows where the walls and the gap are. It also answers a second question: *will a crush start within 60 s?* Runs are six minutes long, with gaps of 1.2 to 8 m or none.
 
@@ -196,10 +196,77 @@ Written before any test run was scored.
 >
 > The crush rule is NOT fitted to Indian conditions, and two-way flow through a gap may be too slow in the simulator. Good scores here mean the model predicts *the simulator's* crushes, not real ones.
 
+### Results
+
+**Verdict: the pass mark was not met.** With 44 labelled runs, pre-training then fine-tuning beat logistic regression by 0.21 in average precision (90% range 0.11 to 0.33). It did not beat the same network trained on labels alone: the difference was 0.00 (-0.05 to 0.05).
+
+**Warning of a crush within 60 s.** Trained networks: mean ± spread over 3 seeds. "Warned" is the share of crushes with an alarm 30 to 60 s ahead. "Quiet runs alarmed" is the share of runs without a crush that raised at least one alarm.
+
+Gap widths like those in training: 61 runs, 21 crushes. Knowing nothing scores 0.09.
+
+| Forecast | Labelled runs | Average precision | Warned | Quiet runs alarmed |
+|---|---|---|---|---|
+| Nothing changes | 0 | 0.46 | 43% | 18% |
+| Logistic regression | 438 | 0.85 | 100% | 5% |
+| Untrained, frozen | 438 | 0.74 ± 0.00 | 90% | 14% |
+| Trained on labels | 438 | 0.89 ± 0.01 | 100% | 5% |
+| Self-supervised, frozen | 438 | 0.80 ± 0.03 | 94% | 10% |
+| Self-supervised, then fine-tuned | 438 | 0.91 ± 0.02 | 100% | 6% |
+| Logistic regression | 44 | 0.59 | 43% | 10% |
+| Trained on labels | 44 | 0.80 ± 0.02 | 73% | 6% |
+| Self-supervised, frozen | 44 | 0.44 ± 0.06 | 22% | 4% |
+| Self-supervised, then fine-tuned | 44 | 0.80 ± 0.02 | 59% | 3% |
+
+Gaps of 4 to 5 m, never trained on: 72 runs, 13 crushes. Knowing nothing scores 0.03.
+
+| Forecast | Labelled runs | Average precision | Warned | Quiet runs alarmed |
+|---|---|---|---|---|
+| Nothing changes | 0 | 0.53 | 92% | 31% |
+| Logistic regression | 438 | 0.60 | 85% | 14% |
+| Untrained, frozen | 438 | 0.56 ± 0.08 | 95% | 56% |
+| Trained on labels | 438 | 0.70 ± 0.04 | 100% | 24% |
+| Self-supervised, frozen | 438 | 0.57 ± 0.03 | 87% | 29% |
+| Self-supervised, then fine-tuned | 438 | 0.70 ± 0.07 | 100% | 21% |
+| Logistic regression | 44 | 0.56 | 85% | 12% |
+| Trained on labels | 44 | 0.55 ± 0.10 | 95% | 31% |
+| Self-supervised, frozen | 44 | 0.35 ± 0.05 | 41% | 10% |
+| Self-supervised, then fine-tuned | 44 | 0.34 ± 0.06 | 49% | 17% |
+
+**Head count per 4 m patch, 60 s ahead** (share of the variation explained)
+
+| Forecast | Labelled runs | Gaps like training | New gaps |
+|---|---|---|---|
+| Nothing changes | 0 | 0.64 | 0.58 |
+| Linear regression | 438 | 0.89 | 0.87 |
+| Trained on labels | 438 | 0.96 | 0.96 |
+| Self-supervised, frozen | 438 | 0.87 | 0.88 |
+| Self-supervised, then fine-tuned | 438 | 0.97 | 0.96 |
+| Linear regression | 44 | 0.85 | 0.84 |
+| Trained on labels | 44 | 0.95 | 0.95 |
+| Self-supervised, then fine-tuned | 44 | 0.95 | 0.95 |
+
+**What this shows**
+
+- **Crushes in the simulator can be forecast.** With all labels, both networks and logistic regression warned of all 21 crushes on the first test set.
+- **Self-supervision did not help the warnings.** With all labels its gain over training on labels alone was 0.02 (-0.00 to 0.04). With 44 labels on new gaps it did worse, by 0.21 (0.09 to 0.29).
+- **Networks clearly forecast head counts better than linear regression,** by 0.08 at 60 s with all labels. For crush warnings with all labels, the network trained on labels was only 0.04 ahead (-0.01 to 0.08), so that lead is not certain.
+- **Warnings carry over poorly to new gap widths.** Crushes are still caught, but average precision drops and about one quiet run in five raises a false alarm.
+- **The section 6 rule also failed.** Frozen summaries explained less than linear regression at 30 s (0.88 against 0.94) and 60 s (0.87 against 0.89). CTM has still not been tested.
+
+**Limits**
+
+- 21 and 13 test crushes are few. One crush is 5 or 8 percentage points of "warned".
+- The false alarm rate drifts from the 5% set on validation runs, between 1% and 10%, so "warned" is not a like-for-like comparison. Average precision is.
+- The 44 labelled runs are one fixed set. The ranges cover the choice of test runs, not the choice of labelled runs.
+- Arrivals were again exact to the person.
+- The fine-tuned model again had twice the training steps in total.
+
+To repeat: `python -m crowdssl.report data/ssl-627` after the suite, at commit `72eae38`.
+
 ## 7. Order of work
 
 1. ~~Train the version without the graph encoder, and check λ = 0.~~ Done, section 6a.
-2. ~~Fix the two-way gap.~~ Done. Next, retrain on the new runs, which include crushes: the results in section 6a used the old movement rules.
+2. ~~Fix the two-way gap.~~ Done, and retrained on runs with crushes: section 6b.
 3. Improve warnings, not only averages: train the readout on crowded patches directly.
 4. Blur the arrivals to what train times could really tell us, and rerun.
 5. Compare with CTM once it exists.
@@ -211,7 +278,7 @@ Written before any test run was scored.
 
 > "The computer watches thousands of simulated crowds and learns how crowds move. Then, given the crowd now and the trains due, it estimates where it will get dangerous in the next minute."
 
-Say plainly that this has only been tried on simulated crowds in a plain corridor, that it has not predicted a crush, and that the simple flow model comes first.
+Say plainly that this has only been tried on simulated crowds in a plain corridor, that the only crushes it has predicted are the simulator's own, that it raises more false alarms in layouts it has not seen, and that the simple flow model comes first.
 
 ## 9. Still to decide
 
