@@ -65,6 +65,11 @@ class T(unittest.TestCase):
             inside |= (p[:, 0] >= x0 - .3) & (p[:, 0] <= x1 + .3) & (p[:, 1] >= y0) & (p[:, 1] <= y1)
         self.assertTrue(inside.all())
 
+    def test_two_way_crowds_do_not_lock_up(self):
+        from .validate import two_way_gap
+        flow, pause, share = two_way_gap(Config(), 3.0, start=5, stop=15)
+        self.assertLess(pause, 5); self.assertGreater(share, 0.2); self.assertGreater(flow, 0.3)
+
     def test_graph(self):
         f = crowd(1, 0, 10); n, e, a = to_graph(f, 1.01)
         self.assertEqual(n.shape, (len(f), 6)); self.assertEqual(e.shape[1], len(a))

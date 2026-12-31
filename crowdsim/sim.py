@@ -103,7 +103,8 @@ class Simulation:
             ok = dist < F.cutoff
             i, j, d, dist = i[ok], j[ok], d[ok], dist[ok]
             nv = d / dist[:, None]                      # points from j to i
-            rij = self.r[i] + self.r[j]
+            facing = self.dir[i] != self.dir[j]
+            rij = (self.r[i] + self.r[j]) * np.where(facing, F.turn, 1.0)
             dv = self.vel[j] - self.vel[i]
             cos_i, cos_j = -(e[i] * nv).sum(1), (e[j] * nv).sum(1)  # 1 = straight ahead
             # Repulsion and contact fade within a few B, so only close pairs matter.
@@ -132,7 +133,7 @@ class Simulation:
             if F.headway > 0:
                 gap = np.full(n, np.inf)
                 for a, cos in ((i, cos_i), (j, cos_j)):
-                    ahead = (cos > 0) & (dist * np.sqrt(np.maximum(1 - cos ** 2, 0)) < rij)
+                    ahead = (cos > 0) & (F.follow_oncoming | ~facing) & (dist * np.sqrt(np.maximum(1 - cos ** 2, 0)) < rij)
                     np.minimum.at(gap, a[ahead], np.maximum(dist - rij, 0)[ahead])
                 want = np.minimum(want, gap / F.headway)
         for x0, y0, x1, y1 in self.g.walls:

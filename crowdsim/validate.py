@@ -59,6 +59,27 @@ def gap_flow(cfg, gap=1.2, seed=0, density=3.0, duration=40):
     return (len(times) - 1 - k0) / (times[-1] - times[k0]) if len(times) > k0 + 10 else 0.0
 
 
+def two_way_gap(cfg, gap, two_way=True, seed=0, start=8, stop=28):
+    """(people per second per metre, longest pause in s, smaller direction's share) at a gap
+    between two waiting crowds, or with one crowd only."""
+    g = narrowing(40, 12, gap, 0.4, at=20)
+    s = packed(g, cfg, 3.0, 1.0, seed, region=(4, 36))
+    s.dir = np.where(s.pos[:, 0] < 20, 1.0, -1.0)
+    if not two_way:
+        s._keep(s.dir > 0)
+    waiting, times, right = set(s.id.tolist()), [], 0
+    while s.t < stop:
+        s.step()
+        for i in np.flatnonzero((s.pos[:, 0] - 20.2) * s.dir > 0.3):
+            if s.id[i] in waiting:
+                waiting.remove(s.id[i])
+                if s.t >= start:
+                    times.append(s.t); right += s.dir[i] > 0
+    pause = np.diff([start, *times, stop]).max()
+    n = len(times)
+    return n / (stop - start) / gap, float(pause), min(right, n - right) / max(n, 1)
+
+
 def variant(**kw):
     c = Config(); c.forces = copy.copy(c.forces)
     for k, v in kw.items():
@@ -66,9 +87,11 @@ def variant(**kw):
     return c
 
 
-PUBLISHED = dict(A=2000.0, headway=0.0, sidestep=0.0, cutoff=1.2)
+PUBLISHED = dict(A=2000.0, headway=0.0, sidestep=0.0, cutoff=1.2, follow_oncoming=True, turn=1.0)
 
 
+GAP_STARTS = range(3)
+BUSY = (1.5, 2.0, 3.0)          # people/m2 where two-way corridor flow was measured
 LANE_STARTS = range(6)          # single starts vary a lot, so judge the median
 
 
@@ -79,6 +102,10 @@ def _job(a):
         return speed_at(c, x, warm=12, measure=6)[0]
     if kind == "gap":
         return gap_flow(c, x) / x
+    if kind == "mixed":
+        return speed_at(c, x[0], x[1], warm=30, measure=10, seed=x[2])[0]
+    if kind == "two-way":
+        return two_way_gap(c, *x)
     return lane_order(speed_at(c, 1.5, 0.5, warm=30, measure=2, seed=x)[1])
 
 
@@ -88,13 +115,22 @@ def run(dt=None, workers=8, **kw):
     dt = dt or Config().dt
     rhos = (0.5, 1, 2, 3, 4, 5, 6, 8)
     jobs = [("speed", r, kw, dt) for r in rhos] + [("gap", 1.2, kw, dt), ("gap", 2.0, kw, dt)] \
-        + [("lanes", s, kw, dt) for s in LANE_STARTS]
+        + [("lanes", s, kw, dt) for s in LANE_STARTS] \
+        + [("two-way", (3.0, both, s), kw, dt) for both in (True, False) for s in GAP_STARTS] \
+        + [("mixed", (r, share, s), kw, dt) for r in BUSY for share in (0.5, 1.0) for s in GAP_STARTS] \
+        + [("two-way", (1.2, True, s), kw, dt) for s in GAP_STARTS]
     with ProcessPoolExecutor(workers) as ex:
         v = dict(zip([j[:2] for j in jobs], ex.map(_job, jobs)))
     sp = np.array([v["speed", r] for r in rhos]); flow = sp * rhos
     ref = np.where(np.array(rhos) < 5.4, weidmann(np.minimum(rhos, 5.39)), 0)
     err = float(np.sqrt(np.mean((sp - ref)[:6] ** 2)))
     lanes = sorted(v["lanes", s] for s in LANE_STARTS); drop = flow.max() / max(flow[-1], 1e-9)
+    wide, narrow = ([v["two-way", (w, True, s)] for s in GAP_STARTS] for w in (3.0, 1.2))
+    alone = np.mean([v["two-way", (3.0, False, s)][0] for s in GAP_STARTS])
+    loss = 1 - np.mean([q[0] for q in wide]) / alone
+    mix = [1 - np.mean([v["mixed", (r, 0.5, s)] for s in GAP_STARTS]) / np.mean([v["mixed", (r, 1.0, s)] for s in GAP_STARTS])
+           for r in BUSY]
+    pause = max(q[1] for q in wide + narrow); share = min(q[2] for q in wide)
     gaps = [v["gap", 1.2], v["gap", 2.0]]
     table = ", ".join(f"{r:g}: {a:.2f} vs {b:.2f}" for r, a, b in zip(rhos, sp, ref))
     return [
@@ -103,5 +139,10 @@ def run(dt=None, workers=8, **kw):
         ("Peak flow in the published range", 1.2 <= flow.max() <= 1.8, f"{flow.max() * 60:.0f} people/min/m (published 72-108)"),
         ("Opposing streams form lanes", bool(np.median(lanes) > 0.6), "typical order %.2f over %d random starts: " % (np.median(lanes), len(lanes)) + ", ".join(f"{x:.2f}" for x in lanes) + " (random is about 0.03, perfect 1)"),
         ("Flow through a gap", all(1.4 <= g <= 2.4 for g in gaps), f"{gaps[0]:.2f} and {gaps[1]:.2f} people/s/m (published about 1.9)"),
+        ("Two-way crowds keep moving through a gap", pause < 10 and share > 0.2,
+         f"longest pause {pause:.1f} s at 3 and 1.2 m (our limit 10); smaller stream {share:.0%} of the flow. NOT CHECKED: "
+         f"{loss:.0%} less flow than one-way at 3 m. No experiment found for this; corridors lose 6-37%, so it may be too slow"),
+        ("Two-way corridor flow", np.mean(mix) <= 0.37,
+         "less flow than one-way: " + ", ".join(f"{m:.0%} at {r:g}/m2" for r, m in zip(BUSY, mix)) + " (published losses 6-37%, though one study found a gain)"),
         ("Dense flow collapses", drop >= 3, f"flow at 8 people/m2 is {drop:.1f} times below its peak (Mina: 3 or more above 6 local)"),
     ]
