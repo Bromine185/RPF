@@ -1,4 +1,5 @@
 """Encoder, predictor and the loss. No contrastive terms, teacher network or stop-gradient."""
+import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -31,33 +32,47 @@ class Encoder(nn.Module):
             nn.Conv2d(2 * w, 3 * w, 2, 2), Block(3 * w), Block(3 * w))
         self.project = nn.Sequential(nn.Conv2d(3 * w, 128, 1), nn.BatchNorm2d(128), nn.GELU(), nn.Conv2d(128, dim, 1))
 
-    def forward(self, g, floor=None):
-        if floor is None:
-            floor = torch.ones_like(g[:, :1])
+    def forward(self, g, floor):
         return self.project(self.body(torch.cat([g / self.scale, floor], 1)))
 
 
 class Predictor(nn.Module):
-    """Last CONTEXT summaries + arrivals in the next step -> summary one step later."""
+    """Last CONTEXT summaries + arrivals in the next step + floor -> summary one step later."""
     def __init__(self, dim=32, width=96, depth=4):
         super().__init__()
-        self.inp = nn.Conv2d(CONTEXT * dim + 1, width, 1)
+        self.inp = nn.Conv2d(CONTEXT * dim + 2, width, 1)
         self.blocks = nn.ModuleList(nn.Sequential(
             nn.GroupNorm(1, width), nn.GELU(), nn.Conv2d(width, width, 3, padding=1),
             nn.GroupNorm(1, width), nn.GELU(), nn.Conv2d(width, width, 3, padding=1)) for _ in range(depth))
         self.out = nn.Conv2d(width, dim, 1)
         nn.init.zeros_(self.out.weight); nn.init.zeros_(self.out.bias)   # starts as "nothing changes"
 
-    def forward(self, zs, arrive):
-        """zs: (B, CONTEXT, dim, X, Y); arrive: (B, 2), people due at the left and right end."""
+    def forward(self, zs, arrive, floor):
+        """zs: (B, CONTEXT, dim, X, Y); arrive: (B, 2), people due at the left and right end; floor: (B, 1, X, Y)"""
         B, C, D, X, Y = zs.shape
         a = zs.new_zeros(B, 1, X, Y)
         a[:, 0, 0] = arrive[:, :1] / 20                  # people enter at the end columns
         a[:, 0, -1] = arrive[:, 1:] / 20
-        h = self.inp(torch.cat([zs.reshape(B, C * D, X, Y), a], 1))
+        h = self.inp(torch.cat([zs.reshape(B, C * D, X, Y), a, floor], 1))
         for b in self.blocks:
             h = h + b(h)
         return zs[:, -1] + self.out(h)
+
+
+class CrushHead(nn.Module):
+    """Summaries now and at both warning times -> two scores: crush starts within 30 s, within 60 s.
+
+    Each patch gets a score and the worst patches decide, because labels say when, not where.
+    """
+    def __init__(self, dim=32, width=64):
+        super().__init__()
+        self.norm = nn.BatchNorm2d(3 * dim)
+        self.net = nn.Sequential(nn.Conv2d(3 * dim + 1, width, 1), nn.GELU(), nn.Conv2d(width, 2, 1))
+
+    def forward(self, z, floor):
+        """z: (B, 3, dim, x, y); floor: (B, X, Y). Returns (B, 2)."""
+        h = self.net(torch.cat([self.norm(z.flatten(1, 2)), F.avg_pool2d(floor[:, None], PATCH)], 1)).flatten(2)
+        return h.logsumexp(-1) - np.log(h.shape[-1])
 
 
 class Model(nn.Module):
@@ -65,15 +80,16 @@ class Model(nn.Module):
         super().__init__()
         self.encoder, self.predictor = Encoder(dim, width), Predictor(dim, pred_width)
 
-    def encode(self, g):
-        """(B, T, 4, X, Y) -> (B, T, dim, x, y)"""
-        return self.encoder(g.flatten(0, 1)).unflatten(0, g.shape[:2])
+    def encode(self, g, floor):
+        """(B, T, 4, X, Y) and (B, X, Y) -> (B, T, dim, x, y)"""
+        f = floor[:, None, None].expand(-1, g.shape[1], -1, -1, -1)
+        return self.encoder(g.flatten(0, 1), f.flatten(0, 1)).unflatten(0, g.shape[:2])
 
-    def rollout(self, z, arrive, steps):
+    def rollout(self, z, arrive, floor, steps):
         """z: (B, CONTEXT, ...); arrive: (B, steps, 2). Returns (B, steps, ...)."""
-        zs = list(z.unbind(1))
+        zs, f = list(z.unbind(1)), F.avg_pool2d(floor[:, None], PATCH)
         for k in range(steps):
-            zs.append(self.predictor(torch.stack(zs[-CONTEXT:], 1), arrive[:, k]))
+            zs.append(self.predictor(torch.stack(zs[-CONTEXT:], 1), arrive[:, k], f))
         return torch.stack(zs[-steps:], 1)
 
 
@@ -101,10 +117,10 @@ def patches_with_people(g):
     return (F.avg_pool2d(g[:, :, 0], PATCH) > 0).float()
 
 
-def ssl_loss(model, g, arrive, lam=0.5, per_window=8, directions=256):
-    """g: (B, CONTEXT + ROLLOUT, 4, X, Y); arrive[:, k]: people due between frames k and k + 1."""
-    z = model.encode(g)
-    pred = model.rollout(z[:, :CONTEXT], arrive[:, CONTEXT - 1:-1], z.shape[1] - CONTEXT)
+def ssl_loss(model, g, arrive, floor, lam=0.5, per_window=8, directions=256):
+    """g: (B, CONTEXT + steps, 4, X, Y); arrive[:, k]: people due between frames k and k + 1."""
+    z = model.encode(g, floor)
+    pred = model.rollout(z[:, :CONTEXT], arrive[:, CONTEXT - 1:-1], floor, z.shape[1] - CONTEXT)
     error = F.mse_loss(pred, z[:, CONTEXT:])
     # Per time step, on a few random occupied patches of each window: empty patches SHOULD
     # look alike, and neighbouring patches are near-copies.
