@@ -4,7 +4,7 @@ Simulates crowds in a corridor and turns every second into a labelled graph.
 
 > **⚠️ PROVISIONAL: the crush thresholds are not fitted to Indian conditions.** They will change as real measurements arrive.
 
-> **⚠️ KNOWN PROBLEM:** strong two-way crowds lock up completely at a narrow gap, which looks unrealistic. Do not use the gap layout's crush labels for training yet.
+> **⚠️ STILL OPEN:** no run reaches the crush state since two-way crowds stopped locking up at a gap. Dense jams form, but keep moving. See the design doc, section 7.
 
 Needs Python 3 with numpy and scipy.
 
@@ -12,6 +12,7 @@ Needs Python 3 with numpy and scipy.
 ./crowd view                       open the visual viewer
 ./crowd run --preset two-trains    simulate one scenario
 ./crowd sweep --runs 20            simulate many random scenarios
+./crowd dataset --runs 3000        make a large training set; run again to resume
 ./crowd list                       show saved runs
 ./crowd show two-trains            see when a run became dangerous
 ./crowd check                      test the simulator against published results

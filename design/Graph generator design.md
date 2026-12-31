@@ -1,6 +1,6 @@
 # Graph generator design
 
-Version 4, 31 December 2026. A working document: parts are marked **Agreed**, **Proposed**, **Open** or **Later**.
+Version 5, 31 December 2026. A working document: parts are marked **Agreed**, **Proposed**, **Open** or **Later**.
 
 > ## ⚠️ PROVISIONAL: not fitted to Indian conditions
 >
@@ -68,13 +68,15 @@ Each person is pushed and pulled by:
 
 This was chosen because congestion and falling outflow can emerge from it, so we do not have to script them. **We must test that it really does this** before trusting any labels.
 
-**What testing changed.** The published settings failed the checks in section 7: people still walked at 1.33 m/s at 7 people/m². Three changes, chosen only to match published experiments, fixed this:
+**What testing changed.** The published settings failed the checks in section 7: people still walked at 1.33 m/s at 7 people/m². These changes, chosen only to match published evidence, fixed this and a later two-way lock-up:
 
 | Change | Why |
 |---|---|
 | People slow down when someone is close ahead (0.5 s gap) | Speed now falls as density rises |
 | People sidestep others closing in from ahead | Opposing streams can form lanes |
 | Weaker personal-space push (200 N, was 2,000 N) | Waiting crowds can pack as tightly as in experiments |
+| Only people going your way count as "close ahead" | Two-way crowds no longer lock up |
+| Turning shoulders to pass oncoming people | Opposing streams can squeeze through a gap |
 
 **A limit to remember:** the first rule makes each person slow down in a crowd, so falling flow is partly built into individual behaviour. It is not scripted for the crowd as a whole.
 
@@ -122,18 +124,29 @@ Passing shows agreement with published experiments, not with Indian stations. On
 
 ### Results so far (31 December 2026)
 
-Checks 1 to 5 pass (`./crowd check` and the unit tests). First sweep, 12 random three-minute scenarios per layout:
+All eight checks in `./crowd check` pass, and give the same verdicts at half the time step.
 
-| Highest level | Open corridor | 3 m gap |
-|---|---|---|
-| Normal | 6 | 0 |
-| Congested | 3 | 0 |
-| Critical | 3 | 6 |
-| Crush state | 0 | 6 |
+**The two-way lock-up is fixed.** People face to face each counted the other as "someone ahead" and waited for them for ever. Now only people going the same way count as ahead, and people turn their shoulders to squeeze past (75% of body width, a guess at chest depth). Before, almost nobody got through a 3 m gap; now the longest pause is about 3 s.
 
-> ### ⚠️ KNOWN PROBLEM: do not trust the crush runs at the gap yet
+First sweep of 12 random three-minute scenarios per layout, before and after. The old seeds were not recorded, so compare totals, not single runs:
+
+| Highest level | Open corridor, before | Now | 3 m gap, before | Now |
+|---|---|---|---|---|
+| Normal | 6 | 7 | 0 | 0 |
+| Congested | 3 | 3 | 0 | 6 |
+| Critical | 3 | 2 | 6 | 6 |
+| Crush state | 0 | 0 | 6 | 0 |
+
+> ### ⚠️ STILL OPEN: no run reaches the crush state
 >
-> With heavy traffic in both directions, a 3 m gap locks up completely and nobody gets through. One-way crowds pass at about 80 people per 30 seconds. A 5 m gap also locked up after about two minutes; an 8 m gap did not within two and a half. The research found that total deadlock appears mostly in simulations, not in experiments. Real people take turns and squeeze past, and the model does not. **This must be fixed, and a two-way gap check added, before these labels are used for training.**
+> - **The earlier crushes were probably mostly the lock-up.** None has appeared since, including in 8 six-minute runs.
+> - **The jams are large and dense but keep moving.** Patches of over 300 m² sit above 6 people/m² for minutes, with typical flow of 27 to 38 people/min/m. The rule needs 20 or less for 30 s.
+> - **The answer depends on a number we chose.** Breakdown at 0.5 of capacity gives no crushes in the five densest six-minute runs. At 0.7, the top of the range in the threshold report, four of the five pass 30 s. We have not changed the rule.
+> - **Two-way flow through a gap is unverified.** It is 39 to 47% below one-way flow. Corridor experiments lose 6 to 37%, and ours loses 17 to 27% there. We found no experiment for a gap between two waiting crowds.
+
+### Training set
+
+`./crowd dataset` makes many six-minute runs with random settings: about 1 in 5 on the open corridor, the rest with a gap of 1.2 to 8 m. Whole runs are split into train, validation and test. Gaps of 4 to 5 m are never trained on, to test widths the model has not seen. Labels can be recomputed from the saved positions if the rule changes.
 
 ## 8. Things to watch
 
