@@ -1,7 +1,9 @@
 """One place that runs a scenario. The command line and the viewer both use it."""
-import csv, json, os, re, time
+import csv, itertools, json, os, re, time
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict
 import numpy as np
+from . import gpu
 from .config import Config, Release
 from .geometry import corridor, narrowing
 from .graph import save
@@ -9,6 +11,7 @@ from .labels import label
 from .sim import Simulation
 from .station import StationSimulation, trichy
 
+BATCH = 64          # runs simulated together on the graphics card; more is no faster
 LAYOUTS = ("corridor", "narrowing", "trichy")
 LEVELS = ("Normal", "Congested", "Critical", "Crush state", "Severe")
 # setting: ((guessed low, guessed high), command-line name, meaning)
@@ -51,27 +54,78 @@ def make_layout(layout, gap=3.0):
     return trichy() if layout == "trichy" else corridor() if layout == "corridor" else narrowing(gap=gap)
 
 
-def run_one(name, cfg, layout, gap, minutes, folder, progress=None, edges=True):
+def use_gpu(layout, cpu=False):
+    """The graphics card is used whenever there is one, except for the station."""
+    return not cpu and layout != "trichy" and gpu.available()
+
+
+def run_one(name, cfg, layout, gap, minutes, folder, progress=None, edges=True, cpu=False):
     """Simulate, label, save. Returns a summary row."""
+    t0, on_gpu = time.time(), use_gpu(layout, cpu)
+    s = (StationSimulation if layout == "trichy" else Simulation)(make_layout(layout, gap), cfg)
+    p = progress and (lambda x: progress(0.9 * x))
+    if on_gpu:
+        r = gpu.simulate([s], minutes * 60, progress=p)[0]
+        ran = r.times, r.frames, r.waiting, r.entered, r.left
+    else:
+        ran = *s.run(minutes * 60, progress=p), s.next_id, len(s.exits)
+    row = _finish(name, cfg, layout, gap, minutes, folder, edges, ran, time.time() - t0, "gpu" if on_gpu else "cpu")
+    if progress:
+        progress(1.0)
+    return row
+
+
+def run_many(jobs, folder, workers, edges=True, cpu=False, start=None):
+    """Run (name, cfg, layout, gap, minutes) jobs of equal length; yields each summary row when it is saved.
+
+    On the graphics card, runs are simulated in batches while other processes label and save the
+    last ones. Otherwise each process does whole runs. jobs may be a generator: it is read as needed.
+    """
+    jobs, busy = iter(jobs), set()
+    head = list(itertools.islice(jobs, 1))
+    jobs = itertools.chain(head, jobs)
+    on_gpu = bool(head) and use_gpu(head[0][2], cpu)
+    size, limit = (BATCH, 2 * BATCH) if on_gpu else (1, workers)
+    with ProcessPoolExecutor(workers, initializer=start) as pool:
+        while True:
+            batch = list(itertools.islice(jobs, size))
+            if on_gpu and batch:
+                t0 = time.time()
+                results = gpu.simulate([Simulation(make_layout(j[2], j[3]), j[1]) for j in batch], batch[0][4] * 60)
+                each = (time.time() - t0) / len(batch)
+                busy |= {pool.submit(_finish_gpu, j, folder, edges, r, each) for j, r in zip(batch, results)}
+                del results
+            elif batch:
+                busy |= {pool.submit(run_one, *j, folder, edges=edges, cpu=True) for j in batch}
+            while busy and (not batch or len(busy) + size > limit):
+                done, busy = wait(busy, return_when=FIRST_COMPLETED)
+                yield from (f.result() for f in done)
+            if not batch:
+                return
+
+
+def _finish_gpu(job, folder, edges, r, seconds):
+    t0 = time.time(); ran = r.times, r.frames, r.waiting, r.entered, r.left
+    return _finish(*job, folder, edges, ran, seconds + time.time() - t0, "gpu")
+
+
+def _finish(name, cfg, layout, gap, minutes, folder, edges, ran, seconds, device):
+    """Label and save one simulated run."""
     t0, name = time.time(), clean_name(name)
-    g = make_layout(layout, gap)
-    s = (StationSimulation if layout == "trichy" else Simulation)(g, cfg)
-    times, frames, waiting = s.run(minutes * 60, progress=progress and (lambda x: progress(0.9 * x)))
-    level, m = label(times, frames, g, cfg.labels)
+    times, frames, waiting, entered, left = ran
+    level, m = label(times, frames, make_layout(layout, gap), cfg.labels)
     os.makedirs(folder, exist_ok=True)
-    meta = json.dumps(dict(config=asdict(cfg), layout=layout, gap=gap, minutes=minutes,
+    meta = json.dumps(dict(config=asdict(cfg), layout=layout, gap=gap, minutes=minutes, device=device,
                            warning="PROVISIONAL: thresholds not fitted to Indian conditions"))
     path = os.path.join(folder, name + ".npz")
     save(path + ".tmp.npz", times, frames, level, waiting, cfg.edge_radius, meta, m, edges)
     os.replace(path + ".tmp.npz", path)
-    if progress:
-        progress(1.0)
     return dict(name=name, seed=cfg.seed, layout=layout, max_level=int(level.max()),
                 crush_starts_s=round(float(times[np.argmax(level >= 3)]), 1) if level.max() >= 3 else "",
                 peak_density=round(float(m["peak_density"].max()), 2),
                 biggest_patch_m2=round(float(m["patch_area"].max()), 1),
                 most_people=max(map(len, frames)), most_waiting=int(waiting.max()),
-                entered=s.next_id, left=len(s.exits), seconds=round(time.time() - t0, 1),
+                entered=entered, left=left, seconds=round(seconds + time.time() - t0, 1),
                 **{f"{e}_{k}": round(v, 2) for e in ("left", "right") for k, v in asdict(getattr(cfg, e)).items()})
 
 

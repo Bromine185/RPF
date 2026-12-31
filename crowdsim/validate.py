@@ -109,7 +109,40 @@ def _job(a):
     return lane_order(speed_at(c, 1.5, 0.5, warm=30, measure=2, seed=x)[1])
 
 
-def run(dt=None, workers=8, **kw):
+def _gpu_job(a):
+    """The same measurements as _job, from people simulated on the graphics card."""
+    from .gpu import simulate
+    kind, x, kw, dt = a
+    c = variant(**kw); c.dt = dt
+    watch = lambda s, seconds, every: (lambda r: (r.times, r.frames))(simulate([s], seconds, scheduled=False, every=every)[0])
+    if kind in ("speed", "mixed", "lanes"):
+        density, share, seed, warm, measure = dict(speed=(x, 1.0, 0, 12, 6), mixed=(*x, 30, 10) if kind == "mixed" else 0, lanes=(1.5, 0.5, x, 30, 2))[kind]
+        t, frames = watch(packed(corridor(16, 4, periodic=True), c, density, share, seed), warm + measure, 0.2)
+        if kind == "lanes":
+            last = frames[-1]
+            return lane_order(type("Last", (), dict(pos=last[:, 1:3], dir=last[:, 5])))
+        return float(np.mean([(f[:, 3] * f[:, 5]).mean() for f, now in zip(frames, t) if now > warm]))
+    gap, two_way, seed = (x, None, 0) if kind == "gap" else x
+    if kind == "gap":
+        s = packed(narrowing(24, 6, gap, 0.4, at=14), c, 3.0, 1.0, seed, region=(1.0, 13.5)); line, beyond, start, stop = 14.4, 0, 0, 40
+    else:
+        s = packed(narrowing(40, 12, gap, 0.4, at=20), c, 3.0, 1.0, seed, region=(4, 36)); line, beyond, start, stop = 20.2, 0.3, 8, 28
+        s.dir = np.where(s.pos[:, 0] < 20, 1.0, -1.0)
+        if not two_way:
+            s._keep(s.dir > 0)
+    n, crossed = len(s.id), {}
+    for now, f in zip(*watch(s, stop, 0.1)):
+        for i, d in f[(f[:, 1] - line) * f[:, 5] > beyond][:, [0, 5]]:
+            crossed.setdefault(i, (now, d))
+    times = sorted(t for t, _ in crossed.values() if t >= start)
+    if kind == "gap":
+        times = times[:int(np.ceil(0.75 * n))]; k0 = int(.15 * n)
+        return (len(times) - 1 - k0) / (times[-1] - times[k0]) / x
+    right = sum(d > 0 for t, d in crossed.values() if t >= start); m = len(times)
+    return m / (stop - start) / gap, float(np.diff([start, *times, stop]).max()), min(right, m - right) / max(m, 1)
+
+
+def run(dt=None, workers=8, gpu=False, **kw):
     """All checks. Returns a list of (name, passed, detail)."""
     from concurrent.futures import ProcessPoolExecutor
     dt = dt or Config().dt
@@ -119,8 +152,11 @@ def run(dt=None, workers=8, **kw):
         + [("two-way", (3.0, both, s), kw, dt) for both in (True, False) for s in GAP_STARTS] \
         + [("mixed", (r, share, s), kw, dt) for r in BUSY for share in (0.5, 1.0) for s in GAP_STARTS] \
         + [("two-way", (1.2, True, s), kw, dt) for s in GAP_STARTS]
-    with ProcessPoolExecutor(workers) as ex:
-        v = dict(zip([j[:2] for j in jobs], ex.map(_job, jobs)))
+    if gpu:
+        v = {j[:2]: _gpu_job(j) for j in jobs}
+    else:
+        with ProcessPoolExecutor(workers) as ex:
+            v = dict(zip([j[:2] for j in jobs], ex.map(_job, jobs)))
     sp = np.array([v["speed", r] for r in rhos]); flow = sp * rhos
     ref = np.where(np.array(rhos) < 5.4, weidmann(np.minimum(rhos, 5.39)), 0)
     err = float(np.sqrt(np.mean((sp - ref)[:6] ** 2)))

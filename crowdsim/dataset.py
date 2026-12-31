@@ -3,9 +3,8 @@
 PROVISIONAL: nothing here is fitted to Indian conditions, and every range is a guess.
 """
 import ctypes, json, os, re, shutil, subprocess, time
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import numpy as np
-from .engine import LEVELS, make_config, random_settings, run_one, write_summary
+from .engine import LEVELS, make_config, random_settings, run_many, use_gpu, write_summary
 
 FIRST_SEED = 100_000            # far from the seeds used by hand and by ./crowd sweep
 MIN_FREE_GB = 15
@@ -24,16 +23,6 @@ def scenario(k):
     else:
         split = "train" if u < 0.8 else "val" if u < 0.9 else "test"
     return random_settings(k), layout, gap, split
-
-
-def one(a):
-    k, minutes, folder = a
-    ends, layout, gap, split = scenario(k)
-    row = run_one(f"run-{k}", make_config(ends, k), layout, gap, minutes, folder, edges=False)
-    row = dict(split=split, gap=gap, minutes=minutes, **row)
-    path = os.path.join(folder, "rows", f"{k}.json")
-    json.dump(row, open(path + ".tmp", "w")); os.replace(path + ".tmp", path)     # marks the run as finished
-    return row
 
 
 def low_priority():
@@ -67,30 +56,38 @@ def summary(folder):
     return rows
 
 
-def generate(folder, runs, minutes, workers):
+def generate(folder, runs, minutes, workers, cpu=False):
     os.makedirs(os.path.join(folder, "rows"), exist_ok=True)
     for row in summary(folder):
         if row["minutes"] != minutes:
             raise SystemExit(f"{folder} holds {row['minutes']:g}-minute runs. Use another --folder for {minutes:g} minutes.")
     todo = [k for k in range(FIRST_SEED, FIRST_SEED + runs) if not os.path.exists(os.path.join(folder, "rows", f"{k}.json"))]
-    print(f"{runs - len(todo)} of {runs} runs already done, {len(todo)} to go, on {workers} processors", flush=True)
-    t0, done, busy, paused = time.time(), 0, set(), False
-    with ProcessPoolExecutor(workers, initializer=low_priority) as ex:
-        while todo or busy:
-            if todo and shutil.disk_usage(folder).free < MIN_FREE_GB * 1e9:
-                print(f"Stopping: less than {MIN_FREE_GB} GB of disk left", flush=True); todo = []
-            low = low_battery()
-            if low != paused:
-                print("Paused: battery is low. Plug in to continue" if low else "Continuing", flush=True); paused = low
-            while todo and not low and len(busy) < workers:
-                busy.add(ex.submit(one, (todo.pop(0), minutes, folder)))
-            if not busy:
-                time.sleep(20 if todo else 0); continue
-            ready, busy = wait(busy, timeout=60, return_when=FIRST_COMPLETED)
-            for f in ready:
-                f.result(); done += 1
-                if done % 20 == 0:
-                    print(f"{done} done, {len(todo) + len(busy)} to go, {(time.time() - t0) / done:.0f} s each", flush=True)
+    on_gpu = use_gpu("corridor", cpu)
+    print(f"{runs - len(todo)} of {runs} runs already done, {len(todo)} to go, on "
+          + (f"the graphics card and {workers} processors" if on_gpu else f"{workers} processors"), flush=True)
+
+    def jobs():
+        """The next run to do, unless the disk is full. Waits while the battery is low."""
+        for k in todo:
+            if shutil.disk_usage(folder).free < MIN_FREE_GB * 1e9:
+                print(f"Stopping: less than {MIN_FREE_GB} GB of disk left", flush=True); return
+            if low_battery():
+                print("Paused: battery is low. Plug in to continue", flush=True)
+                while low_battery():
+                    time.sleep(20)
+                print("Continuing", flush=True)
+            ends, layout, gap, _ = scenario(k)
+            yield f"run-{k}", make_config(ends, k), layout, gap, minutes
+
+    t0 = time.time()
+    for done, row in enumerate(run_many(jobs(), folder, workers, edges=False, cpu=cpu, start=low_priority), 1):
+        k = row["seed"]; _, _, gap, split = scenario(k)
+        path = os.path.join(folder, "rows", f"{k}.json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(dict(split=split, gap=gap, minutes=minutes, **row), f)
+        os.replace(path + ".tmp", path)                 # marks the run as finished
+        if done % 20 == 0:
+            print(f"{done} done, {len(todo) - done} to go, {(time.time() - t0) / done:.1f} s each", flush=True)
     rows = summary(folder)
     print("\nRuns by highest level reached:")
     for s in sorted({r["split"] for r in rows}):

@@ -11,8 +11,7 @@ Finished work is skipped, so it can be stopped and resumed. Sets of runs so far,
     corridor-v2                  4 minutes, current rules
 """
 import argparse, json, os, time
-from concurrent.futures import ProcessPoolExecutor
-from crowdsim.engine import make_config, random_settings, run_one
+from crowdsim.engine import make_config, random_settings, run_many
 from . import boosted_trees, train
 from .data import patch_counts
 from .physics_model import PhysicsGuided
@@ -28,16 +27,11 @@ SUPERVISED_MODELS = {
 }
 
 
-def make_run(job):
-    seed, minutes, folder = job
-    return run_one(f"corridor-{seed:04d}", make_config(random_settings(seed), seed), "corridor", 3.0, minutes, folder, edges=False)
-
-
-def make_runs(folder, minutes, workers):
-    todo = [(k, minutes, folder) for k in range(64) if not os.path.exists(os.path.join(folder, f"corridor-{k:04d}.npz"))]
-    with ProcessPoolExecutor(workers) as pool:
-        for i, row in enumerate(pool.map(make_run, todo), 1):
-            print(f"{i}/{len(todo)} {row['name']} {row['seconds']} s", flush=True)
+def make_runs(folder, minutes, workers, cpu):
+    todo = [(f"corridor-{k:04d}", make_config(random_settings(k), k), "corridor", 3.0, minutes) for k in range(64)
+            if not os.path.exists(os.path.join(folder, f"corridor-{k:04d}.npz"))]
+    for i, row in enumerate(run_many(todo, folder, workers, edges=False, cpu=cpu), 1):
+        print(f"{i}/{len(todo)} {row['name']} {row['seconds']} s", flush=True)
 
 
 def score_path(folder, name, split):
@@ -89,6 +83,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--folder", default=OUT, help="which set of runs to use; results go there too")
     p.add_argument("--make-runs", type=float, metavar="MINUTES", help="make 64 runs of this length in the folder")
+    p.add_argument("--cpu", action="store_true", help="make runs without the graphics card")
     p.add_argument("--seeds", type=int, default=1, help="repeats of each model")
     p.add_argument("--split", choices=("val", "test"), default="test", help="use val while choosing settings")
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
@@ -96,7 +91,7 @@ def main():
     if a.make_runs:
         if a.folder == OUT:
             p.error("give the new runs their own --folder")
-        return make_runs(a.folder, a.make_runs, a.workers)
+        return make_runs(a.folder, a.make_runs, a.workers, a.cpu)
     run_self_supervised(a.folder, a.split, a.seeds)
     run_supervised(a.folder, a.split, a.seeds)
 

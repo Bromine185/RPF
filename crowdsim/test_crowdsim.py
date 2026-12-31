@@ -135,10 +135,10 @@ class T(unittest.TestCase):
         self.assertLess(np.linalg.norm(d, axis=2).min(1).max(), 0.3)
 
     def test_part_flow_matches_corridor_flow(self):
-        from .labels import gross_flow
+        from .labels import gross_flow, paths
         c = Config(); s = Simulation(corridor(), c); _, fr, _ = s.run(90)
         part = dict(axis=0, rect=(0.0, 0.0, 100.0, 12.0))
-        self.assertAlmostEqual(part_flow(part_window(fr, 89, 60), part, 30.0, 60), gross_flow(fr, 89, 60, 30.0, 12.0, 60))
+        self.assertAlmostEqual(part_flow(part_window(fr, 89, 60), part, 30.0, 60), gross_flow(paths(fr), 89, 60, 30.0, 12.0, 60))
 
     def test_station_two_way_stairs_do_not_lock_up(self):
         # Everyone is "off a train", so only their heading shows that the two crowds are opposed.

@@ -41,13 +41,21 @@ def patches(xy, rho, limit, link, min_area):
     return [(idx[c == k], area[k]) for k in np.flatnonzero(area >= min_area)]
 
 
-def gross_flow(frames, k, back, x, width, seconds):
+def paths(frames):
+    """x of every person at every time, and when each was first and last there. Nobody comes back."""
+    a, t = np.concatenate(frames), np.repeat(np.arange(len(frames)), [len(f) for f in frames])
+    who, i = np.unique(a[:, 0], return_inverse=True)
+    x = np.full((len(frames), len(who)), np.nan); x[t, i] = a[:, 1]
+    here = ~np.isnan(x)
+    return x, here.argmax(0), len(frames) - 1 - here[::-1].argmax(0)
+
+
+def gross_flow(paths, k, back, x, width, seconds):
     """People ending on the far side of a line at x, both directions, per min per m."""
-    first, last = {}, {}
-    for f in frames[max(0, k - back):k + 1]:
-        for i, px in zip(f[:, 0].astype(int), f[:, 1]):
-            first.setdefault(i, px); last[i] = px
-    n = sum((first[i] < x) != (last[i] < x) for i in first)
+    at, came, went = paths
+    first, last = np.maximum(came, k - back), np.minimum(went, k)
+    i = np.flatnonzero(first <= last)
+    n = int(((at[first[i], i] < x) != (at[last[i], i] < x)).sum())
     return n / (seconds / 60) / width
 
 
@@ -121,6 +129,7 @@ def label(times, frames, geom, L):
         np.array([_part_counts(f[:, 1:3], geom, L.zone_area) for f in frames])
     zarea = np.array([(edges[1] - edges[0]) * max(geom.width_at((a + b) / 2), .1) for a, b in zip(edges, edges[1:])])
     back = fr(L.flow_window)
+    tracks = None if parts else paths(frames)
     for k, f in enumerate(frames):
         xy = f[:, 1:3]
         if not parts:
@@ -144,7 +153,7 @@ def label(times, frames, geom, L):
                     q = part_flow(window, p, xy[m, p["axis"]].mean(), L.flow_window)
                     cap = L.stair_capacity if p["kind"] == "stair" else cap
                 else:
-                    q = gross_flow(frames, k, back, x, geom.width_at(x), L.flow_window)
+                    q = gross_flow(tracks, k, back, x, geom.width_at(x), L.flow_window)
                 flow[k] = np.nanmin([flow[k], q])
                 if q <= L.breakdown_ratio * cap:
                     good.append(set(f[m, 0].astype(int)))

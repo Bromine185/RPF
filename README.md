@@ -22,6 +22,8 @@ Needs Python 3 with numpy and scipy. A C compiler (`cc`) makes simulations faste
 
 `./crowd run --help` lists every setting.
 
+**Graphics card:** with an NVIDIA card and a CUDA build of PyTorch, `run`, `sweep` and `dataset` simulate on the card. No CUDA toolkit is needed. `--cpu` turns this off, and `./crowd check --gpu` tests the card's version. Trichy station always uses the CPU. The same seed gives the same arrivals on both but different random jitter, so single runs differ; compare many.
+
 **Saved runs** go to `data/`, one file each. To read a graph:
 
 ```python
@@ -37,7 +39,7 @@ nodes, edge_index, edge_attr = load("data/two-trains.npz", 60)   # the graph at 
 - **The bridge jams.** In an 8-minute rush run, 615 of 1,950 people were standing still on the bridge at the end; in a busier one-train run, 1,610 of 6,352, with an unrealistic peak of 15.9 people/m². This looks like the lock-up problem above. **Do not use crush labels from this layout for training yet.**
 - Crossing the station takes several minutes, so use `--minutes 5` or more. Heavy 8-minute runs took 3 to 7 minutes or longer.
 
-**Code**, in `crowdsim/`: `config.py` (every adjustable number), `geometry.py` (simple layouts), `trichy.py` (station measurements), `station.py` (station routes), `release.py` (holding zones and groups), `sim.py` (movement), `graph.py`, `labels.py` (the crush rule), `validate.py`.
+**Code**, in `crowdsim/`: `config.py` (every adjustable number), `geometry.py` (simple layouts), `trichy.py` (station measurements), `station.py` (station routes), `release.py` (holding zones and groups), `sim.py` (movement), `gpu.py` and `gpu.cu` (the same movement on a graphics card), `graph.py`, `labels.py` (the crush rule), `validate.py`.
 
 ## Forecaster
 
