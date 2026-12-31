@@ -51,7 +51,7 @@ def make_layout(layout, gap=3.0):
     return trichy() if layout == "trichy" else corridor() if layout == "corridor" else narrowing(gap=gap)
 
 
-def run_one(name, cfg, layout, gap, minutes, folder, progress=None):
+def run_one(name, cfg, layout, gap, minutes, folder, progress=None, edges=True):
     """Simulate, label, save. Returns a summary row."""
     t0, name = time.time(), clean_name(name)
     g = make_layout(layout, gap)
@@ -62,7 +62,7 @@ def run_one(name, cfg, layout, gap, minutes, folder, progress=None):
     meta = json.dumps(dict(config=asdict(cfg), layout=layout, gap=gap, minutes=minutes,
                            warning="PROVISIONAL: thresholds not fitted to Indian conditions"))
     path = os.path.join(folder, name + ".npz")
-    save(path + ".tmp.npz", times, frames, level, waiting, cfg.edge_radius, meta, m)
+    save(path + ".tmp.npz", times, frames, level, waiting, cfg.edge_radius, meta, m, edges)
     os.replace(path + ".tmp.npz", path)
     if progress:
         progress(1.0)

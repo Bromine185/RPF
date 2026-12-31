@@ -214,6 +214,7 @@ def station_schedule(cfg, g, duration, rng):
 
 
 class StationSimulation(Simulation):
+    by_heading = True         # here direction only says "off a train" or "in from the street"
     FIELDS = Simulation.FIELDS + ("goal", "goal_part", "part")
 
     def __init__(self, geom, cfg, seed=None):

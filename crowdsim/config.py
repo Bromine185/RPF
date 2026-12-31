@@ -19,11 +19,15 @@ class Forces:
     """Social force model. tau, B, k, kappa: Helbing, Farkas & Vicsek 2000.
 
     The published model on its own FAILED validation: people kept walking at
-    1.33 m/s at 7 people/m2. Three changes fixed that, chosen to match published
+    1.33 m/s at 7 people/m2. The first three changes fixed that, chosen to match published
     experiments (see validate.py), never to produce crushes:
       A        2000 -> 200, so waiting crowds can pack as tightly as observed
       headway  slow down when someone is close ahead
       sidestep steer round people closing in, which lets lanes form
+    Two-way crowds then locked up for good at a gap, which real ones almost never
+    do: people face to face each waited for the other. Two more changes fixed that:
+      follow_oncoming  off: only people going your way count as 'someone ahead'
+      turn             people turn their shoulders to squeeze past each other
     """
     tau: float = 0.5
     A: float = 200.0
@@ -33,6 +37,8 @@ class Forces:
     anisotropy: float = 1.0       # 1 = people behind count as much as people ahead
     headway: float = 0.5          # s; time gap kept to the person ahead (0 = off)
     sidestep: float = 2.0         # 1/s; steer round people closing in from ahead (0 = off)
+    follow_oncoming: bool = False # True: also slow down for oncoming people, which locks crowds up
+    turn: float = 0.75            # body width towards oncoming people, as a share (1 = off); about chest depth (guess)
     cohesion: float = 1.0         # 1/s2, pull towards the group's shape (guess)
     cohesion_max: float = 1.0     # m/s2, so groups stretch and squeeze (guess)
     noise: float = 0.1            # m/s2, breaks perfect symmetry (guess)

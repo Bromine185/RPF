@@ -1,51 +1,14 @@
-"""Social force simulation. The pair forces are compiled with numba."""
+"""Social force simulation (numpy + scipy only)."""
 import numpy as np
-from numba import njit
 from scipy.spatial import cKDTree
+from .fast import pair_forces
 from .release import schedule
 
 COLS = ("id", "x", "y", "vx", "vy", "direction", "group", "group_size")
 
 
-@njit(cache=True)
-def _pair_forces(pos, vel, e, r, pairs, loop, mass, A, B, k, kappa, lam, sidestep, cutoff):
-    """Forces between people, free gap to the nearest person ahead, deepest overlap."""
-    n = len(pos)
-    f, gap, deepest = np.zeros((n, 2)), np.full(n, np.inf), 0.0
-    for p in range(len(pairs)):
-        i, j = pairs[p, 0], pairs[p, 1]
-        dx, dy = pos[i, 0] - pos[j, 0], pos[i, 1] - pos[j, 1]
-        if loop > 0:
-            dx -= loop * np.round(dx / loop)
-        dist = np.sqrt(dx * dx + dy * dy) + 1e-9
-        if dist >= cutoff:
-            continue
-        nx, ny = dx / dist, dy / dist                       # points from j to i
-        rij = r[i] + r[j]
-        dvx, dvy = vel[j, 0] - vel[i, 0], vel[j, 1] - vel[i, 1]
-        closing = dvx * nx + dvy * ny                       # approach speed, m/s
-        cos_i, cos_j = -(e[i, 0] * nx + e[i, 1] * ny), e[j, 0] * nx + e[j, 1] * ny  # 1 = straight ahead
-        # Repulsion and contact fade within a few B, so only close pairs matter.
-        if dist < rij + 8 * B:
-            rep, ov = A * np.exp((rij - dist) / B), max(rij - dist, 0.0)
-            deepest = max(deepest, ov)
-            bx = k * ov * nx + kappa * ov * (dvx - closing * nx)
-            by = k * ov * ny + kappa * ov * (dvy - closing * ny)
-            wi, wj = rep * (lam + (1 - lam) * (1 + cos_i) / 2), rep * (lam + (1 - lam) * (1 + cos_j) / 2)
-            f[i, 0] += wi * nx + bx; f[i, 1] += wi * ny + by
-            f[j, 0] -= wj * nx + bx; f[j, 1] -= wj * ny + by
-        for a, cos, sgn in ((i, cos_i, 1.0), (j, cos_j, -1.0)):
-            if sidestep > 0 and cos > 0.5 and closing > 0:
-                push = sidestep * mass * closing * np.exp(-max(dist - rij, 0.0))
-                if (e[a, 0] * ny - e[a, 1] * nx) * sgn < 0:
-                    push = -push
-                f[a, 0] -= e[a, 1] * push; f[a, 1] += e[a, 0] * push
-            if cos > 0 and dist * np.sqrt(max(1 - cos ** 2, 0.0)) < rij:
-                gap[a] = min(gap[a], max(dist - rij, 0.0))
-    return f, gap, deepest
-
-
 class Simulation:
+    by_heading = False        # True: "oncoming" is judged by heading, for layouts with many routes
     FIELDS = ("pos", "vel", "dir", "v0", "r", "id", "gid", "gsize", "off")
 
     def __init__(self, geom, cfg, seed=None):
@@ -91,13 +54,16 @@ class Simulation:
         for sign in (1, -1):
             edge = 0.02 if sign == 1 else self.g.length - 0.02
             near = self.pos[np.abs(self.pos[:, 0] - edge) < 2 * rad + 0.1]
-            occupied = [tuple(p) for p in near]
-            for i in np.flatnonzero(self.queue[:due, 1] == sign)[:200]:
-                for shift in (0, .4, -.4, .8, -.8):
-                    y = np.clip(self.queue[i, 2] + shift, rad + .05, self.g.width - rad - .05)
-                    if all((edge - ox) ** 2 + (y - oy) ** 2 > (2 * rad + .05) ** 2 for ox, oy in occupied):
-                        occupied.append((edge, y)); taken[i] = True
-                        admitted.append((i, edge, y)); break
+            who = np.flatnonzero(self.queue[:due, 1] == sign)[:200]
+            tries = np.clip(self.queue[who, 2, None] + [0, .4, -.4, .8, -.8], rad + .05, self.g.width - rad - .05)
+            space = (2 * rad + .05) ** 2
+            free = ((edge - near[:, 0]) ** 2 + (tries[:, :, None] - near[:, 1]) ** 2 > space).all(2)
+            entered = []                      # most are blocked by people already inside, so few reach this loop
+            for k in np.flatnonzero(free.any(1)):
+                for y in tries[k][free[k]]:
+                    if all((y - other) ** 2 > space for other in entered):
+                        entered.append(y); taken[who[k]] = True
+                        admitted.append((who[k], edge, y)); break
         if admitted:
             idx = [a[0] for a in admitted]; q = self.queue[idx]
             pos = np.array([a[1:] for a in admitted])
@@ -145,11 +111,57 @@ class Simulation:
     def acceleration(self):
         F, m, n = self.c.forces, self.c.people.mass, len(self.pos)
         e, want = self._steer()
-        f, gap, self.max_overlap = _pair_forces(
-            self.pos, self.vel, e, self.r, self._neighbours(), self.g.length if self.g.periodic else 0.0,
-            m, F.A, F.B, F.k, F.kappa, F.anisotropy, F.sidestep, F.cutoff)
-        if F.headway > 0:
-            want = np.minimum(want, gap / F.headway)
+        f = np.zeros((n, 2))
+        pr = self._neighbours()
+        self.max_overlap = 0.0
+        quick = pair_forces(pr, self.pos, self.vel, e, self.dir, self.r, F, m,
+                            self.g.length if self.g.periodic else 0.0, self.by_heading) if len(pr) else None
+        if quick:
+            f, gap, self.max_overlap = quick
+            if F.headway > 0:
+                want = np.minimum(want, gap / F.headway)
+        elif len(pr):                                   # the same in numpy: slower, easier to read
+            i, j = pr[:, 0], pr[:, 1]
+            d = self.pos[i] - self.pos[j]
+            if self.g.periodic:
+                d[:, 0] -= self.g.length * np.round(d[:, 0] / self.g.length)
+            dist = np.sqrt((d ** 2).sum(1)) + 1e-9
+            ok = dist < F.cutoff
+            i, j, d, dist = i[ok], j[ok], d[ok], dist[ok]
+            nv = d / dist[:, None]                      # points from j to i
+            facing = (e[i] * e[j]).sum(1) < 0 if self.by_heading else self.dir[i] != self.dir[j]
+            rij = (self.r[i] + self.r[j]) * np.where(facing, F.turn, 1.0)
+            dv = self.vel[j] - self.vel[i]
+            cos_i, cos_j = -(e[i] * nv).sum(1), (e[j] * nv).sum(1)  # 1 = straight ahead
+            # Repulsion and contact fade within a few B, so only close pairs matter.
+            c = np.flatnonzero(dist < rij + 8 * F.B)
+            ci, cj, cn = i[c], j[c], nv[c]
+            rep = F.A * np.exp((rij[c] - dist[c]) / F.B)
+            ov = np.maximum(rij[c] - dist[c], 0)
+            self.max_overlap = ov.max(initial=0)
+            tang = dv[c] - (dv[c] * cn).sum(1)[:, None] * cn
+            body = (F.k * ov)[:, None] * cn + (F.kappa * ov)[:, None] * tang
+            lam = F.anisotropy
+            wi, wj = lam + (1 - lam) * (1 + cos_i[c]) / 2, lam + (1 - lam) * (1 + cos_j[c]) / 2
+            fi, fj = (rep * wi)[:, None] * cn + body, -(rep * wj)[:, None] * cn - body
+            for q in (0, 1):
+                f[:, q] = np.bincount(ci, fi[:, q], n) + np.bincount(cj, fj[:, q], n)
+            if F.sidestep > 0:
+                closing = (dv * nv).sum(1)                    # approach speed, m/s
+                for a, cos, sgn in ((i, cos_i, 1.0), (j, cos_j, -1.0)):
+                    q = np.flatnonzero((cos > 0.5) & (closing > 0))
+                    w, en, nq = a[q], e[a[q]], nv[q] * sgn
+                    side = en[:, 0] * nq[:, 1] - en[:, 1] * nq[:, 0]
+                    push = F.sidestep * m * closing[q] * np.exp(-np.maximum(dist[q] - rij[q], 0))
+                    push *= np.where(side >= 0, 1.0, -1.0)
+                    f[:, 0] -= np.bincount(w, en[:, 1] * push, n)
+                    f[:, 1] += np.bincount(w, en[:, 0] * push, n)
+            if F.headway > 0:
+                gap = np.full(n, np.inf)
+                for a, cos in ((i, cos_i), (j, cos_j)):
+                    ahead = (cos > 0) & (F.follow_oncoming | ~facing) & (dist * np.sqrt(np.maximum(1 - cos ** 2, 0)) < rij)
+                    np.minimum.at(gap, a[ahead], np.maximum(dist - rij, 0)[ahead])
+                want = np.minimum(want, gap / F.headway)
         for (x0, y0, x1, y1), who in self._near_walls():
             if not len(who):
                 continue

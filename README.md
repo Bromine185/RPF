@@ -4,9 +4,9 @@ Simulates crowds in a corridor and turns every second into a labelled graph.
 
 > **⚠️ PROVISIONAL: the crush thresholds are not fitted to Indian conditions.** They will change as real measurements arrive.
 
-> **⚠️ KNOWN PROBLEM:** strong two-way crowds lock up completely at a narrow gap, which looks unrealistic. Do not use the gap layout's crush labels for training yet.
+> **⚠️ UNVERIFIED:** two-way flow through a gap may be too slow, which would make crushes too common. See the design doc, section 7.
 
-Needs Python 3 with numpy, scipy and numba. The forecasting models in `crowdssl` also need torch and xgboost; `python -m crowdssl.benchmark --help` shows how to run them.
+Needs Python 3 with numpy and scipy. A C compiler (`cc`) makes simulations faster. The forecasting models in `crowdssl` also need torch and xgboost; `python -m crowdssl.benchmark --help` shows how to run them.
 
 ```
 ./crowd view                       open the visual viewer
@@ -14,6 +14,7 @@ Needs Python 3 with numpy, scipy and numba. The forecasting models in `crowdssl`
 ./crowd run --layout trichy        simulate Trichy station
 ./crowd map                        draw the Trichy station geometry
 ./crowd sweep --runs 20            simulate many random scenarios
+./crowd dataset --runs 3000        make a large training set; run again to resume
 ./crowd list                       show saved runs
 ./crowd show two-trains            see when a run became dangerous
 ./crowd check                      test the simulator against published results
@@ -37,5 +38,17 @@ nodes, edge_index, edge_attr = load("data/two-trains.npz", 60)   # the graph at 
 - Crossing the station takes several minutes, so use `--minutes 5` or more. Heavy 8-minute runs took 3 to 7 minutes or longer.
 
 **Code**, in `crowdsim/`: `config.py` (every adjustable number), `geometry.py` (simple layouts), `trichy.py` (station measurements), `station.py` (station routes), `release.py` (holding zones and groups), `sim.py` (movement), `graph.py`, `labels.py` (the crush rule), `validate.py`.
+
+## Forecaster
+
+`crowdssl/` learns to forecast the crowd up to 60 s ahead from unlabelled runs. Early proof of concept: it predicts head counts, **not crushes**. Results and limits are in `design/SSL architecture.md`, section 6a. Also needs PyTorch.
+
+```
+./crowd sweep --runs 64 --minutes 4                    the runs it learns from
+python -m crowdssl.train --split test --name ssl-all-s0      train and score
+python -m crowdssl.train --help                        other variants
+python -m crowdssl.report                              tables, once every variant is scored
+python -m unittest crowdssl.test_crowdssl              tests
+```
 
 Background: `design/Graph generator design.md` and `reports/Crowd crush threshold evidence.md`.
