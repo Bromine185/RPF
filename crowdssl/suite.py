@@ -7,16 +7,18 @@ import torch
 from .train import Data, options, run
 
 SEEDS = (0, 1, 2)
-FEW, TINY = 240, 24                     # labelled runs: about 10% and 1% of the training runs
+FEW, TINY = 0.10, 0.01                  # shares of the training runs whose labels may be used
+LEAST = 20                              # labelled runs; a budget smaller than this is skipped
 
 
-def jobs():
+def jobs(train):
     """(name, options). Order matters: later ones load or continue from earlier ones."""
-    for n, k in (("all", 0), ("few", FEW), ("tiny", TINY)):
+    budgets = [("all", 0)] + [(n, round(s * train)) for n, s in (("few", FEW), ("tiny", TINY)) if s * train >= LEAST]
+    for n, k in budgets:
         yield f"baselines-{n}", dict(mode="baselines", labelled=k)
     for s in SEEDS:
         yield f"ssl-all-s{s}", dict(seed=s)
-        for n, k in (("all", 0), ("few", FEW), ("tiny", TINY)):
+        for n, k in budgets:
             if k:
                 yield f"ssl-{n}-s{s}", dict(seed=s, labelled=k, load=f"ssl-all-s{s}")
             yield f"sup-{n}-s{s}", dict(mode="supervised", seed=s, labelled=k)
@@ -27,8 +29,9 @@ def jobs():
 def main(argv=None):
     p = options(); a = p.parse_args(argv); a.split = "test"
     dev = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
-    todo = [(n, o) for n, o in jobs() if not os.path.exists(os.path.join(a.out, f"{n}-test.json"))]
-    print(f"{len(todo)} variants to go", flush=True); D, t0 = Data(a.runs, a.out, dev), time.time()
+    D, t0 = Data(a.runs, a.out, dev), time.time()
+    todo = [(n, o) for n, o in jobs(len(D.runs["train"])) if not os.path.exists(os.path.join(a.out, f"{n}-test.json"))]
+    print({k: len(v) for k, v in D.runs.items()}, f"{len(todo)} variants to go", flush=True)
     for i, (n, o) in enumerate(todo):
         o = {k: os.path.join(a.out, v + ".pt") if k in ("load", "init") else v for k, v in o.items()}
         run(type(a)(**{**vars(a), "name": n, **o}), D)

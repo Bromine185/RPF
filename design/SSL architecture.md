@@ -171,7 +171,7 @@ The version without the graph encoder, about 1 million parameters. 64 open-corri
 
 The code has since moved on to the new runs. To repeat these results, use commit `e42fd1c`.
 
-## 6b. Second round: 3,000 runs, gaps and crushes (planned, no results yet)
+## 6b. Second round: first 627 runs, with gaps and crushes (planned, no results yet)
 
 Written before any test run was scored.
 
@@ -186,9 +186,11 @@ Written before any test run was scored.
 
 **Two test sets**, reported separately: gap widths like those in training, and gaps of 4 to 5 m that are never trained on.
 
-**Labelled runs:** all of them, 240 (about 10%) and 24 (about 1%). Each variant may also use one labelled validation run for every 8, and at least 8. Three seeds.
+**Size.** This round uses the first 627 runs, 438 of them for training. The plan was 3,000; the rest will be made on rented machines.
 
-**Self-supervision is worth keeping if**, with 240 labelled runs, pre-training then fine-tuning beats both training on labels alone and logistic regression at warning of a crush within 60 s. The measure is average precision on the first test set, and the 90% range must be above zero for both. The frozen-summary rule in section 6 is still reported.
+**Labelled runs:** all 438, or 44 (10%). The 1% case needs the larger set. Each variant may also use one labelled validation run for every 8, and at least 8. Three seeds.
+
+**Self-supervision is worth keeping if**, with 10% of the training runs labelled, pre-training then fine-tuning beats both training on labels alone and logistic regression at warning of a crush within 60 s. The measure is average precision on the first test set, and the 90% range must be above zero for both. The frozen-summary rule in section 6 is still reported.
 
 > ### ⚠️ PROVISIONAL
 >
