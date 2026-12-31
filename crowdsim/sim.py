@@ -8,6 +8,9 @@ COLS = ("id", "x", "y", "vx", "vy", "direction", "group", "group_size")
 
 
 class Simulation:
+    by_heading = False        # True: "oncoming" is judged by heading, for layouts with many routes
+    FIELDS = ("pos", "vel", "dir", "v0", "r", "id", "gid", "gsize", "off")
+
     def __init__(self, geom, cfg, seed=None):
         self.g, self.c = geom, cfg
         self.rng = np.random.default_rng(cfg.seed if seed is None else seed)
@@ -17,7 +20,7 @@ class Simulation:
         self.id = np.zeros(0, int); self.gid = np.zeros(0, int); self.gsize = np.zeros(0, int)
         self.off = np.zeros((0, 2))
         self.queue = np.zeros((0, 8))
-        self._pairs = None
+        self._pairs = self._ref = self._wall_ref = None
         self.max_overlap = 0.0
         self.exits = []           # (time, direction)
 
@@ -37,7 +40,7 @@ class Simulation:
         self._pairs = None
 
     def _keep(self, m):
-        for k in ("pos", "vel", "dir", "v0", "r", "id", "gid", "gsize", "off"):
+        for k in self.FIELDS:
             setattr(self, k, getattr(self, k)[m])
         self._pairs = None
 
@@ -88,15 +91,28 @@ class Simulation:
         self._ref = p.copy()
         return self._pairs
 
+    def _steer(self):
+        """Direction each person wants to walk in, and how fast."""
+        return self.g.heading(self.pos, self.dir, self.r), self.v0.copy()
+
+    def _near_walls(self):
+        """(wall, people close enough to matter), refreshed with the neighbour list."""
+        if self._wall_ref is not self._ref:
+            self._wall_ref, self._wall_near = self._ref, []
+            for x0, y0, x1, y1 in self.g.walls:
+                m = np.flatnonzero((self.pos[:, 0] > min(x0, x1) - 1.4) & (self.pos[:, 0] < max(x0, x1) + 1.4)
+                                   & (self.pos[:, 1] > min(y0, y1) - 1.4) & (self.pos[:, 1] < max(y0, y1) + 1.4))
+                self._wall_near.append(m)
+        return zip(self.g.walls, self._wall_near)
+
     def acceleration(self):
         F, m, n = self.c.forces, self.c.people.mass, len(self.pos)
-        e = self.g.heading(self.pos, self.dir, self.r)
-        want = self.v0.copy()
+        e, want = self._steer()
         f = np.zeros((n, 2))
         pr = self._neighbours()
         self.max_overlap = 0.0
         quick = pair_forces(pr, self.pos, self.vel, e, self.dir, self.r, F, m,
-                            self.g.length if self.g.periodic else 0.0) if len(pr) else None
+                            self.g.length if self.g.periodic else 0.0, self.by_heading) if len(pr) else None
         if quick:
             f, gap, self.max_overlap = quick
             if F.headway > 0:
@@ -110,7 +126,7 @@ class Simulation:
             ok = dist < F.cutoff
             i, j, d, dist = i[ok], j[ok], d[ok], dist[ok]
             nv = d / dist[:, None]                      # points from j to i
-            facing = self.dir[i] != self.dir[j]
+            facing = (e[i] * e[j]).sum(1) < 0 if self.by_heading else self.dir[i] != self.dir[j]
             rij = (self.r[i] + self.r[j]) * np.where(facing, F.turn, 1.0)
             dv = self.vel[j] - self.vel[i]
             cos_i, cos_j = -(e[i] * nv).sum(1), (e[j] * nv).sum(1)  # 1 = straight ahead
@@ -143,16 +159,19 @@ class Simulation:
                     ahead = (cos > 0) & (F.follow_oncoming | ~facing) & (dist * np.sqrt(np.maximum(1 - cos ** 2, 0)) < rij)
                     np.minimum.at(gap, a[ahead], np.maximum(dist - rij, 0)[ahead])
                 want = np.minimum(want, gap / F.headway)
-        for x0, y0, x1, y1 in self.g.walls:
+        for (x0, y0, x1, y1), who in self._near_walls():
+            if not len(who):
+                continue
             s = np.array([x1 - x0, y1 - y0]); L2 = s @ s
-            u = np.clip(((self.pos - [x0, y0]) @ s) / L2, 0, 1)
-            d = self.pos - ([x0, y0] + u[:, None] * s)
+            u = np.clip(((self.pos[who] - [x0, y0]) @ s) / L2, 0, 1)
+            d = self.pos[who] - ([x0, y0] + u[:, None] * s)
             dist = np.sqrt((d ** 2).sum(1)) + 1e-9
-            near = dist < 1.0
-            if near.any():
-                nv, ov = d[near] / dist[near, None], np.maximum(self.r[near] - dist[near], 0)
+            close = dist < 1.0
+            if close.any():
+                near, dist = who[close], dist[close]
+                nv, ov = d[close] / dist[:, None], np.maximum(self.r[near] - dist, 0)
                 v = self.vel[near]; tang = v - (v * nv).sum(1)[:, None] * nv
-                f[near] += (F.A * np.exp((self.r[near] - dist[near]) / F.B) + F.k * ov)[:, None] * nv \
+                f[near] += (F.A * np.exp((self.r[near] - dist) / F.B) + F.k * ov)[:, None] * nv \
                     - (F.kappa * ov)[:, None] * tang
         acc = (want[:, None] * e - self.vel) / F.tau + f / m
         if F.cohesion > 0 and (self.gsize > 1).any():
@@ -163,6 +182,14 @@ class Simulation:
             size = np.linalg.norm(pull, axis=1, keepdims=True) + 1e-9
             acc += pull * np.minimum(1, F.cohesion_max / size)
         return acc + self.rng.normal(0, F.noise, (n, 2))
+
+    def _leavers(self):
+        gone = ((self.dir > 0) & (self.pos[:, 0] > self.g.length)) | ((self.dir < 0) & (self.pos[:, 0] < 0))
+        # Anyone pushed back out of the end they came from also leaves.
+        return gone | (self.pos[:, 0] < -0.3) | (self.pos[:, 0] > self.g.length + 0.3)
+
+    def _schedule(self, duration):
+        return schedule(self.c, self.g, duration, self.rng)
 
     def step(self):
         dt = self.c.dt
@@ -176,9 +203,7 @@ class Simulation:
             if self.g.periodic:
                 self.pos[:, 0] %= self.g.length
             else:
-                gone = ((self.dir > 0) & (self.pos[:, 0] > self.g.length)) | ((self.dir < 0) & (self.pos[:, 0] < 0))
-                # Anyone pushed back out of the end they came from also leaves.
-                gone |= (self.pos[:, 0] < -0.3) | (self.pos[:, 0] > self.g.length + 0.3)
+                gone = self._leavers()
                 if gone.any():
                     self.exits += [(self.t, s) for s in self.dir[gone]]
                     self._keep(~gone)
@@ -190,7 +215,7 @@ class Simulation:
     def run(self, duration, scheduled=True, progress=None):
         """Return times, frames (one array per saved step) and people waiting outside."""
         if scheduled:
-            self.queue = schedule(self.c, self.g, duration, self.rng)
+            self.queue = self._schedule(duration)
         every = round(self.c.save_every / self.c.dt)
         times, frames, waiting = [], [], []
         steps = round(duration / self.c.dt)

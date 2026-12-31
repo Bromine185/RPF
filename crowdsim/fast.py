@@ -31,12 +31,12 @@ def _build():
 _kernel = _build()
 
 
-def pair_forces(pairs, pos, vel, e, direction, r, F, mass, loop):
+def pair_forces(pairs, pos, vel, e, direction, r, F, mass, loop, by_heading=False):
     """Forces (n, 2), free space ahead (n,) and largest overlap; None if not compiled."""
     if _kernel is None:
         return None
     c = lambda a: np.ascontiguousarray(a, np.float64)
     f, gap = np.zeros((len(pos), 2)), np.full(len(pos), np.inf)
-    P = np.array([F.cutoff, F.A, F.B, F.k, F.kappa, F.anisotropy, F.sidestep, mass, F.turn, F.follow_oncoming, loop], float)
+    P = np.array([F.cutoff, F.A, F.B, F.k, F.kappa, F.anisotropy, F.sidestep, mass, F.turn, F.follow_oncoming, loop, by_heading], float)
     worst = _kernel(len(pairs), np.ascontiguousarray(pairs, np.int64), c(pos), c(vel), c(e), c(direction), c(r), P, f, gap)
     return f, gap, worst

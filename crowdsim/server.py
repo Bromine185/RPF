@@ -60,6 +60,7 @@ def make_handler(folder):
     def info(d):
         meta = json.loads(str(d["meta"])); g = layout_of(meta)
         return dict(meta=meta, length=g.length, width=g.width, floor=g.floor.tolist(), walls=g.walls.tolist(),
+                    parts=getattr(g, "parts", []),
                     times=numbers(d["times"]), level=d["level"].tolist(), waiting=d["waiting"].tolist(),
                     ptr=d["node_ptr"].tolist(),
                     **{k: numbers(d["label_" + k]) for k in ("peak_density", "patch_area", "patch_flow", "zone_density")})

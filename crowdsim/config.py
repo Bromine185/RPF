@@ -66,6 +66,7 @@ class Labels:
     patch_area: float = 3.0
     breakdown_ratio: float = 0.5
     reference_capacity: float = 40.0  # people/min/m, deck placeholder
+    stair_capacity: float = 38.0      # people/min/m, used on stairs in branching layouts
     flow_window: float = 60.0
     persist: float = 30.0
     severe_persist: float = 60.0
