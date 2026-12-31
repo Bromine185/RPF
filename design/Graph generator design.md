@@ -141,7 +141,7 @@ First sweep of 12 random three-minute scenarios per layout, before and after. Th
 >
 > - **The earlier crushes were probably mostly the lock-up.** None has appeared since, including in 8 six-minute runs.
 > - **The jams are large and dense but keep moving.** Patches of over 300 m² sit above 6 people/m² for minutes, with typical flow of 27 to 38 people/min/m. The rule needs 20 or less for 30 s.
-> - **The answer depends on a number we chose.** Breakdown at 0.5 of capacity gives no crushes in the five densest six-minute runs. At 0.7, the top of the range in the threshold report, four of the five pass 30 s. We have not changed the rule.
+> - **The answer depends on a number we chose.** Breakdown at 0.5 of capacity gives no crushes in the five densest six-minute runs. At 0.7, the top of the range in the threshold report, three of the five pass 30 s. We have not changed the rule.
 > - **Two-way flow through a gap is unverified.** It is 39 to 47% below one-way flow. Corridor experiments lose 6 to 37%, and ours loses 17 to 27% there. We found no experiment for a gap between two waiting crowds.
 
 ### Training set
