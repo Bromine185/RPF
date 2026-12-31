@@ -43,12 +43,12 @@ nodes, edge_index, edge_attr = load("data/two-trains.npz", 60)   # the graph at 
 
 ## Forecaster
 
-`crowdssl/` learns to forecast the crowd up to 60 s ahead from unlabelled runs. Early proof of concept: it predicts head counts, **not crushes**. Results and limits are in `design/SSL architecture.md`, section 6a. Also needs PyTorch.
+`crowdssl/` learns to forecast the crowd up to 60 s ahead from unlabelled runs. Early proof of concept: the published results are for head counts only. It can now also be trained to warn of a crush, but that has **no results yet**. See `design/SSL architecture.md`, sections 6a and 6b. The crush rule is **provisional and not fitted to Indian conditions**. Also needs PyTorch.
 
 ```
-./crowd sweep --runs 64 --minutes 4                    the runs it learns from
-python -m crowdssl.train --split test --name ssl-all-s0      train and score
-python -m crowdssl.train --help                        other variants
+./crowd dataset --runs 3000                            the runs it learns from
+python -m crowdssl.suite                               train and score every variant; can be stopped and resumed
+python -m crowdssl.train --help                        one variant
 python -m crowdssl.report                              tables, once every variant is scored
 python -m unittest crowdssl.test_crowdssl              tests
 ```

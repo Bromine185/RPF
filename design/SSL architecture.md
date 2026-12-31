@@ -169,6 +169,31 @@ The version without the graph encoder, about 1 million parameters. 64 open-corri
 - The fine-tuned model had twice the training steps in total: 600 without labels, then 600 with.
 - The network trained on labels was not tuned, and was trained on forecasts up to 20 s, as the self-supervised one was.
 
+The code has since moved on to the new runs. To repeat these results, use commit `e42fd1c`.
+
+## 6b. Second round: 3,000 runs, gaps and crushes (planned, no results yet)
+
+Written before any test run was scored.
+
+**What changed.** The model now sees the floor, so it knows where the walls and the gap are. It also answers a second question: *will a crush start within 60 s?* Runs are six minutes long, with gaps of 1.2 to 8 m or none.
+
+**How the crush question is scored**
+
+- It is only asked while there is no crush yet. Spotting one that has already started is not a warning.
+- A crush counts only if it lasts 30 s, so one starting in the last 30 s of a run is never labelled. Those moments are left out.
+- The alarm level is set on validation runs, so that 5% of quiet moments raise a false alarm.
+- "Warned" means an alarm 30 to 60 s before the crush starts.
+
+**Two test sets**, reported separately: gap widths like those in training, and gaps of 4 to 5 m that are never trained on.
+
+**Labelled runs:** all of them, 240 (about 10%) and 24 (about 1%). Each variant may also use one labelled validation run for every 8, and at least 8. Three seeds.
+
+**Self-supervision is worth keeping if**, with 240 labelled runs, pre-training then fine-tuning beats both training on labels alone and logistic regression at warning of a crush within 60 s. The measure is average precision on the first test set, and the 90% range must be above zero for both. The frozen-summary rule in section 6 is still reported.
+
+> ### ⚠️ PROVISIONAL
+>
+> The crush rule is NOT fitted to Indian conditions, and two-way flow through a gap may be too slow in the simulator. Good scores here mean the model predicts *the simulator's* crushes, not real ones.
+
 ## 7. Order of work
 
 1. ~~Train the version without the graph encoder, and check λ = 0.~~ Done, section 6a.
