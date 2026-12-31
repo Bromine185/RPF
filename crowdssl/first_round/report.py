@@ -1,4 +1,4 @@
-"""Tables from the scored test runs.   python -m crowdssl.report [data/ssl-long]"""
+"""Tables from the scored test runs.   python -m crowdssl.first_round.report [data/ssl-long]"""
 import glob, json, sys
 import numpy as np
 

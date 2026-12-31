@@ -6,7 +6,7 @@ Simulates crowds in a corridor and turns every second into a labelled graph.
 
 > **⚠️ UNVERIFIED:** two-way flow through a gap may be too slow, which would make crushes too common. See the design doc, section 7.
 
-Needs Python 3 with numpy and scipy. A C compiler (`cc`) makes simulations faster. The forecasting models in `crowdssl` also need torch and xgboost; `python -m crowdssl.benchmark --help` shows how to run them.
+Needs Python 3 with numpy and scipy. A C compiler (`cc`) makes simulations faster. The forecasting models in `crowdssl` also need torch and xgboost; `python -m crowdssl.first_round.benchmark --help` shows how to run them.
 
 ```
 ./crowd view                       open the visual viewer

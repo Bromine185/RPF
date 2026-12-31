@@ -1,8 +1,8 @@
 """Train and score every forecaster on the same runs, inputs and scores.
 
-    python -m crowdssl.benchmark --folder data/corridor-v2 --make-runs 4    make 64 runs of 4 minutes
-    python -m crowdssl.benchmark --folder data/corridor-v2                  train and score every model on them
-    python -m crowdssl.report data/corridor-v2                              tables
+    python -m crowdssl.first_round.benchmark --folder data/corridor-v2 --make-runs 4    make 64 runs of 4 minutes
+    python -m crowdssl.first_round.benchmark --folder data/corridor-v2                  train and score every model on them
+    python -m crowdssl.first_round.report data/corridor-v2                              tables
 
 4-minute runs are scored 5, 10, 30 and 60 s ahead; 8-minute runs also 120, 180 and 300 s.
 Finished work is skipped, so it can be stopped and resumed. Sets of runs so far, in data/:

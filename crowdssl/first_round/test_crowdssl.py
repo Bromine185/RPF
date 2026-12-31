@@ -1,4 +1,4 @@
-"""python -m unittest crowdssl.test_crowdssl   (needs PyTorch)"""
+"""python -m unittest crowdssl.first_round.test_crowdssl   (needs PyTorch)"""
 import unittest
 import numpy as np
 import torch

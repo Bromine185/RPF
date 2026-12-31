@@ -1,4 +1,4 @@
-"""Train and score one variant.   python -m crowdssl.train --help
+"""Train and score one variant.   python -m crowdssl.first_round.train --help
 
 ssl         prediction + SIGReg, then a small readout on frozen summaries
 supervised  same network trained directly on head counts
