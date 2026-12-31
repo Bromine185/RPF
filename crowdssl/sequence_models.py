@@ -72,15 +72,20 @@ class WithDirectPath(nn.Module):
         return self.network(x) + F.pad(direct, (0, 0, CONTEXT, 0))
 
 
-def forecast(model, context, arrivals, input_dropout=0.0):
-    """context (B, CONTEXT, 4, 25, 3), arrivals (B, steps, 2) -> people per patch (B, steps, 25, 3)."""
-    B, steps = arrivals.shape[:2]
-    scale = context.new_tensor(SCALE)[:, None, None] * 16
-    x = context.new_zeros(B, CONTEXT + steps, STEP_INPUT)
-    x[:, :CONTEXT, :FRAME] = F.dropout((context / scale).flatten(2), input_dropout)
-    x[:, CONTEXT:, FRAME:FRAME + 2] = arrivals / 20
-    x[:, CONTEXT:, -1] = 1
-    return context[:, -1:, 0] + COUNT * model(x)[:, CONTEXT:].unflatten(2, GRID)
+class SequenceForecaster(nn.Module):
+    """forward(context, arrivals): (B, CONTEXT, 4, 25, 3), (B, steps, 2) -> people per patch (B, steps, 25, 3)."""
+    def __init__(self, network, future_steps):
+        super().__init__()
+        self.model = WithDirectPath(network, future_steps)
+
+    def forward(self, context, arrivals):
+        B, steps = arrivals.shape[:2]
+        scale = context.new_tensor(SCALE)[:, None, None] * 16
+        x = context.new_zeros(B, CONTEXT + steps, STEP_INPUT)
+        x[:, :CONTEXT, :FRAME] = F.dropout((context / scale).flatten(2), INPUT_DROPOUT, self.training)
+        x[:, CONTEXT:, FRAME:FRAME + 2] = arrivals / 20
+        x[:, CONTEXT:, -1] = 1
+        return context[:, -1:, 0] + COUNT * self.model(x)[:, CONTEXT:].unflatten(2, GRID)
 
 
 @torch.no_grad()
@@ -93,13 +98,13 @@ def forecast_runs(model, patches, arrivals, runs, every):
     for r in runs:
         context = torch.stack([patches[r][seconds - (CONTEXT - 1 - k) * STEP] for k in range(CONTEXT)], 1)
         due = torch.stack([arrivals[r][seconds + k * STEP] for k in range(max(steps))], 1)
-        predicted.append(forecast(model, context, due)[:, [h - 1 for h in steps]])
+        predicted.append(model(context, due)[:, [h - 1 for h in steps]])
         truth.append(torch.stack([patches[r][seconds + h * STEP, 0] for h in steps], 1))
     return torch.stack(predicted), torch.stack(truth)
 
 
-def train_and_score(network, patches, arrivals, train_runs, scored_runs, seed):
-    """Train on every future step at once, keep the version that is best on the validation
+def train_and_score(build, patches, arrivals, train_runs, scored_runs, seed):
+    """build(future_steps) makes a model called as model(context, arrivals). Train on every future step at once, keep the version that is best on the validation
     runs, and return its scores as {seconds ahead: score}."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     patches, arrivals = torch.as_tensor(patches).to(device), torch.as_tensor(arrivals).to(device)
@@ -107,14 +112,14 @@ def train_and_score(network, patches, arrivals, train_runs, scored_runs, seed):
     steps = horizons(patches.shape[1])
     torch.manual_seed(seed)
     generator = torch.Generator().manual_seed(seed)
-    model = WithDirectPath(network(), max(steps)).to(device)
+    model = build(max(steps)).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), 1e-3, weight_decay=1e-2)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, TRAIN_STEPS)
     best_error, best_weights = np.inf, None
     for step in range(1, TRAIN_STEPS + 1):
         model.train()
         g, due = batch(patches, arrivals, train_runs, BATCH, generator, CONTEXT + max(steps))
-        predicted = forecast(model, g[:, :CONTEXT], due[:, CONTEXT - 1:-1], INPUT_DROPOUT)
+        predicted = model(g[:, :CONTEXT], due[:, CONTEXT - 1:-1])
         loss = F.mse_loss(predicted / COUNT, g[:, CONTEXT:, 0] / COUNT)
         optimizer.zero_grad()
         loss.backward()

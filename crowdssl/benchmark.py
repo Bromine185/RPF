@@ -11,16 +11,19 @@ Finished work is skipped, so it can be stopped and resumed. The 4-minute runs co
 import argparse, json, os, time
 from concurrent.futures import ProcessPoolExecutor
 from crowdsim.engine import make_config, random_settings, run_one
-from . import boosted_trees, sequence_models, train
+from . import boosted_trees, train
 from .data import patch_counts
+from .physics_model import PhysicsGuided
+from .sequence_models import Gru, SequenceForecaster, Tcn, train_and_score
 from .train import LONG, OUT, TEST, TRAIN, VAL
 
 SEEDS = 3
 LABELLED = {"all": 40, "few": 4}        # training runs whose head counts may be used
 SUPERVISED_MODELS = {
     "xgb": boosted_trees.train_and_score,
-    "gru": lambda *a: sequence_models.train_and_score(sequence_models.Gru, *a),
-    "tcn": lambda *a: sequence_models.train_and_score(sequence_models.Tcn, *a),
+    "gru": lambda *a: train_and_score(lambda steps: SequenceForecaster(Gru(), steps), *a),
+    "tcn": lambda *a: train_and_score(lambda steps: SequenceForecaster(Tcn(), steps), *a),
+    "physics": lambda *a: train_and_score(lambda steps: PhysicsGuided(), *a),
 }
 
 
@@ -59,19 +62,19 @@ def run_self_supervised(folder, split, long):
 
 
 def run_supervised(folder, split, long):
-    """XGBoost, GRU and TCN."""
+    """XGBoost, GRU, TCN and the physics-guided network."""
     grids, arrivals = train.dataset(LONG if long else "data", folder)
     patches = patch_counts(grids)
     del grids                           # large, and no longer needed
     scored = dict(val=VAL, test=TEST)[split]
-    for model, train_and_score in SUPERVISED_MODELS.items():
+    for model, run in SUPERVISED_MODELS.items():
         for amount, count in LABELLED.items():
             for seed in range(SEEDS):
                 path = score_path(folder, f"{model}-{amount}-s{seed}", split)
                 if os.path.exists(path):
                     continue
                 began = time.time()
-                scores = train_and_score(patches, arrivals, TRAIN[:count], scored, seed)
+                scores = run(patches, arrivals, TRAIN[:count], scored, seed)
                 with open(path, "w") as f:
                     json.dump(dict(scores=scores), f, indent=1)
                 short = {h: (round(v["r2"], 3), round(v["ap"], 3)) for h, v in scores.items()}

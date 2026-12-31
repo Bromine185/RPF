@@ -5,7 +5,8 @@ import torch
 from .boosted_trees import mirrored, patch_features
 from .evaluate import horizons, starts
 from .model import CONTEXT
-from .sequence_models import Gru, Tcn, WithDirectPath, forecast
+from .physics_model import PhysicsGuided, walking_speed
+from .sequence_models import Gru, SequenceForecaster, Tcn
 
 
 class T(unittest.TestCase):
@@ -17,12 +18,41 @@ class T(unittest.TestCase):
         torch.manual_seed(0)
         context, due = torch.rand(2, CONTEXT, 4, 25, 3), torch.rand(2, 60, 2)
         changed = due.clone(); changed[:, 30] += 50
-        for network in (Gru(), Tcn()):
-            model = WithDirectPath(network, 60).eval()
-            a, b = forecast(model, context, due), forecast(model, context, changed)
+        for model in (SequenceForecaster(Gru(), 60), SequenceForecaster(Tcn(), 60), PhysicsGuided()):
+            model.eval()
+            a, b = model(context, due), model(context, changed)
             self.assertEqual(a.shape, (2, 60, 25, 3))
             self.assertTrue(torch.allclose(a[:, :30], b[:, :30], atol=1e-4))
             self.assertGreater((a[:, 30:] - b[:, 30:]).abs().max(), 1e-3)
+
+    def test_physics_model_never_creates_or_loses_anyone(self):
+        torch.manual_seed(0)
+        model, r = PhysicsGuided().double().eval(), torch.rand(2, CONTEXT, 2, 25, 3).double() * 20
+        context = torch.stack([r.sum(2), r[:, :, 0], r[:, :, 1], r[:, :, 0] - r[:, :, 1]], 2)
+        state, right, left, queue = model.begin(context)
+        torch.testing.assert_close(right + left, context[:, -1, 0])
+        for _ in range(20):
+            due = torch.rand(2, 2).double() * 60
+            before = torch.stack([right.sum((1, 2)), left.sum((1, 2))], 1) + queue + due
+            state, right, left, queue, gone = model.step(state, right, left, queue, due)
+            after = torch.stack([right.sum((1, 2)), left.sum((1, 2))], 1) + queue + gone
+            torch.testing.assert_close(before, after)
+            self.assertGreaterEqual(min(v.detach().min().item() for v in (right, left, queue, gone)), 0)
+
+    def test_physics_model_moves_each_direction_the_right_way(self):
+        model = PhysicsGuided().double()
+        ahead = torch.full((1, 15, 25, 3), -50.).double(); ahead[:, 2 * 3 + 1] = 50       # everyone one patch forward
+        people, none = torch.zeros(1, 25, 3).double(), torch.zeros(1).double()
+        people[0, 10, 1], people[0, 24, 0] = 7, 5
+        inside, _, gone = model.advance(people, none, ahead, torch.zeros(1, 25, 3).double())
+        self.assertAlmostEqual(float(inside[0, 11, 1]), 7, places=6)
+        self.assertAlmostEqual(float(gone[0]), 5, places=6)
+
+    def test_walking_speed_matches_the_simulator_checks(self):
+        from crowdsim.validate import weidmann
+        density = np.array([0.5, 1, 2, 4, 5.4])
+        np.testing.assert_allclose(walking_speed(torch.tensor(density)), weidmann(density), atol=1e-6)
+        self.assertEqual(float(walking_speed(torch.tensor(9.0))), 0)
 
     def test_tree_features_never_see_the_future_and_mirror_correctly(self):
         rng = np.random.default_rng(0)
