@@ -6,7 +6,7 @@ Simulates crowds in a corridor and turns every second into a labelled graph.
 
 > **⚠️ KNOWN PROBLEM:** strong two-way crowds lock up completely at a narrow gap, which looks unrealistic. Do not use the gap layout's crush labels for training yet.
 
-Needs Python 3 with numpy and scipy.
+Needs Python 3 with numpy, scipy and numba. The forecasting models in `crowdssl` also need torch and xgboost; `python -m crowdssl.benchmark --help` shows how to run them.
 
 ```
 ./crowd view                       open the visual viewer
