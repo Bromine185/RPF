@@ -215,7 +215,7 @@ So **the physics alone is only ahead at 5 s**, unlike in the corridor. It sends 
 **Up to 8 minutes ahead.** The models step 5 s at a time, so they can go on for any time: 96 steps make 8 minutes.
 
 - **Training.** Each training batch goes through 12 steps (60 s). Half the batches start from what is seen. The others first roll forward 5 s to 7 minutes on the model's own forecast, without training through it, and learn from the 60 s after that. Training through all 96 steps would take about eight times as long.
-- **Head counts of the JEPA.** Once a model is trained, its head counts are trained again with everything else frozen, which takes a few minutes. In the main training the crush loss pulls about 3.5 times harder, and head counts came out worse than they need to be at every distance. Crush warnings do not change. The world model keeps its own count and skips this.
+- **Head counts of the JEPA.** Once a model is trained, its head counts are trained again with everything else frozen, which takes a few minutes. First one network learns from all forecast times together, then each of the 11 times gets a copy that goes on with that time only. In the main training the crush loss pulls about 3.5 times harder, and head counts came out worse than they need to be at every distance. Crush warnings do not change. The world model keeps its own count and skips this.
 - **Crushes.** The crush head gives the chance that a crush starts in each 5 s step. These add up to a chance for any time ahead, so "within 8 minutes" is never less likely than "within 60 s". The corridor models answer 30 s and 60 s as two separate questions instead.
 - **What can be scored.** Runs last 10 minutes and a crush must last 30 s to count, so an 8-minute crush forecast can only be made in the first 90 s of a run, while the station is still filling. At 4 minutes it is the first 330 s. In the first 2,500 runs, all 129 crushes in the 261 test runs can be scored at every distance.
 - **Arrivals.** The models are told who is due at every door for the whole time ahead. Far forecasts lean on that heavily, and real timetables are much coarser, so those scores will be optimistic.
@@ -233,8 +233,8 @@ Beyond 60 s, only every fourth moment of a run is scored, to save time. `--val-r
 | Encoder blocks, by stage | 1 / 2 / 2 | 2 / 3 / 4 |
 | Projector width | 128 | 256 |
 | Predictor | 96 wide, 4 blocks | 256 wide, 6 blocks |
-| Head counts from a summary | 2 hidden layers of 256 | the same |
-| Trainable values | 1.04 million | 10.1 million |
+| Head counts from a summary | 2 hidden layers of 256, one network for each of 11 times | the same |
+| Trainable values, with one head-count network | 1.04 million | 10.1 million |
 
 To fit on a 6 GB card, the large one works its layers out again in the backward pass instead of storing them, which gives the same result. It has not been compared with the small one yet. More values need more runs, so it should get all of them.
 

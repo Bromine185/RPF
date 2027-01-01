@@ -7,6 +7,7 @@ also moves people from cell to cell once a second, so nobody can appear, vanish 
 Grids are (B, T, 12, X, Y): people, movement along x and y, and people off a train minus people from the street,
 each for the ground, the bridge and the subway. Arrivals are (B, steps, 2, cells): off a train, from the street.
 """
+import copy
 import numpy as np
 import torch
 from torch import nn
@@ -117,9 +118,14 @@ class StationModel(Model):
             zs.append(self.predict(torch.stack(zs[-CONTEXT:], 1), arrive[:, k]))
         return torch.stack(zs[CONTEXT:], 1)
 
-    def count(self, z):
-        """Summaries (B, T, dim, x, y) -> people on each layer of each patch (B, T, 3, x, y)."""
-        floor = self.people(take(z.flatten(0, 1).flatten(2), self.plan.used)[..., None])[..., 0] * COUNT      # nobody is off the floor
+    def separate(self, steps):
+        """A head-count network of its own for each of these forecast times, in steps."""
+        self.reads = nn.ModuleDict({str(h): copy.deepcopy(self.people) for h in steps})
+
+    def count(self, z, ahead=None):
+        """Summaries (B, T, dim, x, y) -> people on each layer of each patch (B, T, 3, x, y). `ahead`: how many steps
+        ahead they are, to use the network for that time; without it, the one shared by all times."""
+        floor = (self.people if ahead is None else self.reads[str(ahead)])(take(z.flatten(0, 1).flatten(2), self.plan.used)[..., None])[..., 0] * COUNT      # nobody is off the floor
         return floor.new_zeros(*floor.shape[:2], self.plan.mask.numel()).index_copy(2, self.plan.used, floor).unflatten(2, self.plan.patches).unflatten(0, z.shape[:2])
 
 
@@ -139,7 +145,7 @@ class StationWorldModel(nn.Module):
     def plan(self):
         return self.jepa.plan
 
-    def count(self, z):
+    def count(self, z, ahead=None):
         return z[:, :, self.dim:self.dim + CROWD].unflatten(2, (2, LAYERS, -1)).sum((2, 4)) * COUNT
 
     def pack(self, h, n, queue):

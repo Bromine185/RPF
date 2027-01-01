@@ -5,7 +5,7 @@ python -m crowdssl.station_train --runs data/<folder> --trial      time a few st
 
 Four stages: the JEPA learns from unlabelled runs, then it and the world model are trained from those weights on head
 counts and crush starts. The JEPA's network is also trained on labels alone, to show what pre-training adds. Both then
-learn to read off head counts once more, with the rest frozen. Safe to stop and start again. Runs stay in memory; only weights and scores are saved.
+learn to read off head counts once more, with a network for each forecast time and the rest frozen. Safe to stop and start again. Runs stay in memory; only weights and scores are saved.
 """
 import argparse, copy, json, math, os, time
 import numpy as np
@@ -23,12 +23,13 @@ from .world_model import COUNT
 
 STAGES = dict(ssl="JEPA, learning without labels", tune="JEPA, fine-tuned", sup="Same network, labels only", world="Physics-guided world model")
 PRETRAINED = "tune", "world"            # stages that start from the weights of ssl
+READS = "tune", "sup"                   # stages that read head counts off a summary, with a network for each forecast time
 SPLITS = "train", "val", "test"
 MINUTES = tuple(12 * m for m in range(1, 9))            # model steps in 1 to 8 minutes
 HORIZONS, WARN = (1, 2, 6, *MINUTES), (6, *MINUTES)     # head counts from 5 s ahead, crush warnings from 30 s
 FAR, SEGMENT = max(HORIZONS), 12                        # steps forecast, and steps trained through at a time
 CHECK = 250                             # steps between checks on validation runs, and between saves
-READ_RUNS, READ_STEPS = 100, 5000       # training runs and steps used to train the JEPA's head counts on their own
+READ_RUNS, READ_STEPS = 100, 5000       # training runs and steps used to train the JEPA's head counts on their own; a fifth of the steps for each time
 
 
 class Runs:
@@ -152,7 +153,7 @@ def forecast(model, crush, D, r, together=4):
                 safe = safe + F.logsigmoid(-crush(torch.cat([now, last[:, -1:], p], 1))).cumsum(1)
                 for h in hs:
                     if k < h <= k + SEGMENT:
-                        fine = q + h < D.T; people[h].append((q[fine], model.count(p[fine, h - k - 1:h - k])[:, 0]))
+                        fine = q + h < D.T; people[h].append((q[fine], model.count(p[fine, h - k - 1:h - k], h)[:, 0]))
                 for w in ws:
                     if k < w <= k + SEGMENT:
                         risk[w].append((q, 1 - safe[:, w - k - 1].exp()))
@@ -237,7 +238,7 @@ def train(stage, a, D, trial=0):
         return float(np.mean(took[4:])), torch.cuda.max_memory_allocated() / 1e9 if D.dev == "cuda" else 0.0
     if sup:
         nets.load_state_dict(best[1])
-    if stage in ("tune", "sup"):
+    if stage in READS:
         learn_counts(model, D, a.seed)
     save(dict(model=model.state_dict(), crush=crush.state_dict(), best_step=best[2]), path + ".pt")
     os.remove(half)
@@ -246,30 +247,41 @@ def train(stage, a, D, trial=0):
 
 def learn_counts(model, D, seed):
     """Train the JEPA's head counts again, alone, on finished forecasts from 5 s to 8 minutes ahead. Beside the crush loss,
-    which pulls several times harder, they learn badly. Nothing else changes, so neither do crush warnings."""
-    model.eval(); torch.manual_seed(seed); rng, used, X, Y = np.random.default_rng([seed, 1]), model.plan.used, [], []
+    which pulls several times harder, they learn badly. Nothing else changes, so neither do crush warnings.
+
+    First one network learns from all forecast times, then each time gets a copy that goes on with that time only."""
+    model.eval(); torch.manual_seed(seed); rng, used, X, Y = np.random.default_rng([seed, 1]), model.plan.used, {}, {}
     step = lambda n: torch.arange(n, device=D.dev); on_floor = lambda v: v.flatten(2)[..., used].movedim(1, 2).flatten(0, 1).float()
-    hs = [h for h in HORIZONS if h < D.T - starts(D.T)[0]]
+    s = starts(D.T); hs = [h for h in HORIZONS if h < D.T - s[0]]; early = s[s < D.T - max(hs)]
     with torch.no_grad():
         for r in rng.permutation(D.runs["train"])[:READ_RUNS]:
             g, a = D.grids([r], [0], D.T), D.arrivals([r], [0], D.T)[0]; z = torch.cat([model.encode(q) for q in g.split(20, 1)], 1)[0]
-            a, want = torch.cat([a, a.new_zeros(FAR, *a.shape[1:])]), people_in(g)[0] / COUNT; s = starts(D.T)
-            for t in torch.as_tensor(rng.choice(s, min(8, len(s)), replace=False), device=D.dev).split(4):
+            a, want = torch.cat([a, a.new_zeros(FAR, *a.shape[1:])]), people_in(g)[0] / COUNT
+            for t in (early, s):                                    # the farthest forecasts can only be checked from early moments
+                t = torch.as_tensor(rng.choice(t, min(4, len(t)), replace=False), device=D.dev)
                 p = model.rollout(z[t[:, None] + step(CONTEXT) + 1 - CONTEXT], a[t[:, None] + step(max(hs))])
                 for h in hs:
                     fine = t + h < D.T
                     if fine.any():
-                        x, y = on_floor(p[fine, h - 1]), on_floor(want[t[fine] + h]); i = torch.randint(len(x), (1000,), device=D.dev); X.append(x[i]); Y.append(y[i])
-    X, Y = torch.cat(X), torch.cat(Y); mean, size = X.mean(0), X.std(0) + 1e-6; X = (X - mean) / size
+                        x, y = on_floor(p[fine, h - 1]), on_floor(want[t[fine] + h]); i = torch.randint(len(x), (1000,), device=D.dev)
+                        X.setdefault(h, []).append(x[i]); Y.setdefault(h, []).append(y[i])
+    X, Y = ({h: torch.cat(v) for h, v in q.items()} for q in (X, Y)); every = torch.cat(list(X.values())); mean, size = every.mean(0), every.std(0) + 1e-6
+
+    def fit(net, x, y, steps, lr):
+        opt = torch.optim.Adam(net.parameters(), lr); plan = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
+        for _ in range(steps):
+            i = torch.randint(len(x), (8192,), device=D.dev); loss = F.mse_loss(net(((x[i] - mean) / size)[..., None, None])[..., 0, 0], y[i])
+            opt.zero_grad(); loss.backward(); opt.step(); plan.step()
+
     for m in model.people:
         if hasattr(m, "reset_parameters"):
             m.reset_parameters()
-    opt = torch.optim.Adam(model.people.parameters(), 2e-3); plan = torch.optim.lr_scheduler.CosineAnnealingLR(opt, READ_STEPS)
-    for _ in range(READ_STEPS):
-        i = torch.randint(len(X), (8192,), device=D.dev); loss = F.mse_loss(model.people(X[i][..., None, None])[..., 0, 0], Y[i])
-        opt.zero_grad(); loss.backward(); opt.step(); plan.step()
+    fit(model.people, every, torch.cat(list(Y.values())), READ_STEPS, 2e-3); model.separate(HORIZONS)
+    for h in hs:
+        fit(model.reads[str(h)], X[h], Y[h], READ_STEPS // 5, 5e-4)
     with torch.no_grad():                                           # the first layer takes over the scaling
-        first = model.people[0]; first.weight /= size[:, None, None]; first.bias -= first.weight[..., 0, 0] @ mean
+        for net in (model.people, *model.reads.values()):
+            first = net[0]; first.weight /= size[:, None, None]; first.bias -= first.weight[..., 0, 0] @ mean
 
 
 def save(what, path):
@@ -342,6 +354,8 @@ def main(argv=None, runs=None):
             train(stage, a, D)
         if stage != "ssl" and not a.no_score and not os.path.exists(path + ending):
             model, crush = make(stage, dev, a.size); q = torch.load(path + ".pt", map_location=dev, weights_only=True)
+            if stage in READS:
+                model.separate(HORIZONS)
             model.load_state_dict(q["model"]); crush.load_state_dict(q["crush"]); scores, still = score(model, crush, D)
             with open(path + ending + ".tmp", "w") as f:
                 json.dump({"args": vars(a), "best_step": q["best_step"], "scores": dict(test=scores), "nothing changes": still}, f)

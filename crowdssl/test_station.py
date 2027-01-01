@@ -129,15 +129,16 @@ class Models(unittest.TestCase):
     def test_head_counts_are_learned_alone_and_change_nothing_else(self):
         torch.manual_seed(0); m = StationModel(); before = {k: v.clone() for k, v in m.state_dict().items()}; D = self.D; r = D.runs["train"][:1]
         g, a = D.grids(r, [0], CONTEXT), D.arrivals(r, [0], CONTEXT + 2); want = station_train.people_in(D.grids(r, [CONTEXT], 2))
-        m.eval(); wrong = lambda: float(((m.count(m.rollout(m.encode(g), a[:, -2:])) - want) ** 2).mean())
+        m.eval(); wrong = lambda ahead=None: float(((m.count(m.rollout(m.encode(g), a[:, -2:])[:, 1:], ahead) - want[:, 1:]) ** 2).mean())
         with torch.no_grad():
             first = wrong()
         with mock.patch.object(station_train, "READ_STEPS", 60), mock.patch.object(station_train, "READ_RUNS", 1):
             station_train.learn_counts(m, D, 0)
         with torch.no_grad():
-            self.assertLess(wrong(), 0.8 * first)
-        for k, v in m.state_dict().items():
-            self.assertEqual(torch.equal(v, before[k]), not k.startswith("people."), k)
+            self.assertLess(wrong(), 0.8 * first); self.assertLess(wrong(2), 0.8 * first); self.assertNotEqual(wrong(2), wrong())
+        self.assertEqual(list(m.reads), [str(h) for h in station_train.HORIZONS])
+        for k, v in before.items():
+            self.assertEqual(torch.equal(v, m.state_dict()[k]), not k.startswith("people."), k)
 
     def test_jepa_learns_from_unlabelled_runs(self):
         m = StationModel(); torch.nn.init.normal_(m.predictor.out.weight, std=.01); g, a = self.D.grids([1], [0], CONTEXT + ROLLOUT), self.D.arrivals([1], [0], CONTEXT + ROLLOUT)
@@ -229,7 +230,7 @@ class FarAhead(unittest.TestCase):
         class Still(torch.nn.Module):                                   # forecasts that nothing changes, and a fixed chance of a crush per step
             def encode(self, g): return station_train.people_in(g)
             def rollout(self, z, due): return z[:, -1:].expand(-1, due.shape[1], -1, -1, -1)
-            def count(self, z): return z
+            def count(self, z, ahead): return z
         D = station_train.Runs([made_up(1, T=120, people=50)], "cpu"); odds = -4.0
         seen, people, risk = station_train.forecast(Still(), lambda z: torch.full((len(z), z.shape[1] - 2), odds), D, 0)
         self.assertEqual(list(people), list(station_train.HORIZONS)); self.assertEqual(list(risk), list(station_train.WARN))
