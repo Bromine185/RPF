@@ -19,9 +19,9 @@ def starts(T, every=1):
     return np.arange(WARMUP, T - max(HORIZONS), every)
 
 
-def crush_truth(onset, frames, T):
-    """Answers and which of them count: (run, frame, 2) each."""
-    now = np.asarray(frames)[None, :, None] * STEP; ahead = np.array(WARN) * STEP
+def crush_truth(onset, frames, T, warn=WARN):
+    """Answers and which of them count: (run, frame, len(warn)) each."""
+    now = np.asarray(frames)[None, :, None] * STEP; ahead = np.array(warn) * STEP
     start = np.asarray(onset)[:, None, None]
     return (start > now) & (start <= now + ahead), (start > now) & (now + ahead <= T * STEP - SETTLE)
 
@@ -41,21 +41,21 @@ def score_people(pred, y):
     return dict(r2=float(1 - e.sum() / v.sum()), run_error=e.tolist(), run_spread=v.tolist())
 
 
-def score_crush(p, onset, frames, T, limit):
-    """p: (run, frame) scores for 'within 60 s'; limit: alarm level, set on validation runs."""
-    y, ok = (q[..., 1] for q in crush_truth(onset, frames, T))
+def score_crush(p, onset, frames, T, limit, warn=WARN):
+    """p: (run, frame) scores for 'within 60 s', or the last of warn; limit: alarm level, set on validation runs."""
+    y, ok = (q[..., -1] for q in crush_truth(onset, frames, T, warn)); far = warn[-1] * STEP
     alarm, t = (p >= limit) & ok, np.asarray(frames) * STEP
-    # Caught: an alarm 30 to 60 s before the crush starts, for crushes with such a moment scored.
+    # Caught: an alarm 30 to 60 s before the crush starts (from half as far ahead), for crushes with such a moment scored.
     lead = onset[:, None] - t[None]
-    window = (lead >= 30) & (lead <= 60) & ok
+    window = (lead >= far / 2) & (lead <= far) & ok
     can = window.any(1); quiet = onset == NEVER
     return dict(ap=average_precision(p[ok], y[ok]), chance=float(y[ok].mean()), crushes=int(can.sum()),
                 caught=float((alarm & window).any(1)[can].mean()) if can.any() else float("nan"),
                 false_alarms=float(alarm[ok & ~y].mean()), quiet_runs_alarmed=float(alarm[quiet].any(1).mean()))
 
 
-def alarm_level(p, onset, frames, T):
-    y, ok = (q[..., 1] for q in crush_truth(onset, frames, T))
+def alarm_level(p, onset, frames, T, warn=WARN):
+    y, ok = (q[..., -1] for q in crush_truth(onset, frames, T, warn))
     return float(np.quantile(p[ok & ~y], 1 - ALARM))
 
 

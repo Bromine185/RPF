@@ -182,12 +182,15 @@ class StationWorldModel(nn.Module):
 
 
 class StationCrush(CrushHead):
-    """Will a crush start within 30 s, within 60 s? Only patches with floor are asked."""
+    """Will a crush start during this step, if none has yet? Chances over many steps add up to one for any time
+    ahead, so a later deadline is never less likely. Only patches with floor are asked."""
     def __init__(self, dim):
-        super().__init__(dim, floor=PLAN); p = Plan()
+        super().__init__(dim, floor=PLAN, answers=1); p = Plan(); nn.init.constant_(self.net[2].bias, -5.0)     # crushes are rare
         self.register_buffer("used", p.used, persistent=False); self.register_buffer("coarse", p.coarse, persistent=False)
 
     def forward(self, z):
-        """z: (B, 3, dim, x, y), summaries now and at both warning times."""
-        pick = lambda v: v.flatten(-2)[..., self.used, None]
-        return self.worst(pick(z), pick(self.coarse).expand(len(z), -1, -1, -1))
+        """z: (B, 2 + steps, dim, x, y): the summary when the forecast was made, the one just before these steps, and
+        the steps themselves. Returns log odds (B, steps)."""
+        z = z.flatten(-2)[..., self.used, None]; B, steps = len(z), z.shape[1] - 2
+        z = torch.stack([z[:, :1].expand(-1, steps, -1, -1, -1), z[:, 1:-1], z[:, 2:]], 2).flatten(0, 1)
+        return self.worst(z, self.coarse.flatten(-2)[..., self.used, None].expand(len(z), -1, -1, -1)).view(B, steps)

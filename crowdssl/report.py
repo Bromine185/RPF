@@ -2,7 +2,7 @@
 import glob, json, os, sys
 import numpy as np
 from .data import NEVER, STEP
-from .evaluate import HORIZONS, average_precision, crush_truth, starts
+from .evaluate import HORIZONS, WARN, average_precision, crush_truth, starts
 
 H = [str(h * STEP) for h in HORIZONS]
 NAMES = {"untrained": "Untrained, frozen", "sup": "Trained on labels", "ssl": "Self-supervised, frozen",
@@ -33,9 +33,9 @@ def people_gain(a, b, k, h, draws=5000):
     return (eb - ea).sum() / v.sum(), *np.percentile((eb - ea)[i].sum(1) / v[i].sum(1), [5, 95])
 
 
-def crush_gain(a, b, k, onset, T, draws=500):
+def crush_gain(a, b, k, onset, T, draws=500, frames=None, warn=WARN):
     """Average precision of a minus b, averaged over seeds, with a 90% range from resampling whole runs."""
-    y, ok = (q[..., 1] for q in crush_truth(onset, starts(T), T))
+    y, ok = (q[..., -1] for q in crush_truth(onset, starts(T) if frames is None else frames, T, warn))
     A, B = (np.array([s[k]["crush_scores"] for s in q]) for q in (a, b))
     ap = lambda q, i: np.mean([average_precision(p[i][ok[i]], y[i][ok[i]]) for p in q])
     rng = np.random.default_rng(0); n = len(onset); d = []

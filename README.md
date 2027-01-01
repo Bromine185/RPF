@@ -57,7 +57,7 @@ python -m crowdssl.report                              tables, once every varian
 python -m unittest crowdssl.test_crowdssl              tests
 ```
 
-**For Trichy station**, two models have their own version: the JEPA, and the physics-guided world model, which moves people between 2 m squares on all three levels. They have **not been trained yet**. See `design/SSL architecture.md`, section 6c.
+**For Trichy station**, two models have their own version: the JEPA, and the physics-guided world model, which moves people between 2 m squares on all three levels. They forecast head counts and crush starts up to 8 minutes ahead. They have **not been trained yet**. See `design/SSL architecture.md`, section 6c.
 
 ```
 python -m crowdssl.station_train --runs data/<folder>            train and compare them; can be stopped and resumed

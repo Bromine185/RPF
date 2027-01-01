@@ -12,17 +12,20 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 from .data import NEVER, PATCH, STEP
-from .evaluate import HORIZONS, WARN, alarm_level, crush_truth, score_crush, starts
+from .evaluate import SETTLE, alarm_level, score_crush, starts
 from .model import CONTEXT, ROLLOUT, ssl_loss
 from .report import crush_gain, people_gain
 from .station_data import CELL, LAYERS, coarsen, floor, saved_runs, split_of
 from .station_model import StationCrush, StationModel, StationWorldModel
-from .train import KEEP, ask, crush_loss
+from .train import KEEP
 from .world_model import COUNT
 
 STAGES = dict(ssl="JEPA, learning without labels", tune="JEPA, fine-tuned", sup="Same network, labels only", world="Physics-guided world model")
 PRETRAINED = "tune", "world"            # stages that start from the weights of ssl
-SPLITS, FAR = ("train", "val", "test"), max(HORIZONS)
+SPLITS = "train", "val", "test"
+MINUTES = tuple(12 * m for m in range(1, 9))            # model steps in 1 to 8 minutes
+HORIZONS, WARN = (1, 2, 6, *MINUTES), (6, *MINUTES)     # head counts from 5 s ahead, crush warnings from 30 s
+FAR, SEGMENT = max(HORIZONS), 12                        # steps forecast, and steps trained through at a time
 CHECK = 250                             # steps between checks on validation runs, and between saves
 
 
@@ -38,28 +41,48 @@ class Runs:
         split = np.array([split_of(int(r["seed"])) for r in self.list])
         self.runs = {k: np.flatnonzero(split == k) for k in SPLITS}
         self.onset = np.array([int(r["onset"]) for r in self.list])
-        y, ok = crush_truth(self.onset, np.arange(self.T), self.T)
-        self.crush, self.asked = (torch.tensor(q.astype(np.float32), device=dev) for q in (y, ok))
 
-    def windows(self, runs, first, length):
-        """(B, length, 12, X, Y) grids and (B, length, 2, cells) arrivals; arrive[:, k]: due between frames k and k + 1."""
-        B, W, where, values, due = len(runs), len(self.floor.at), [], [], []
+    def grids(self, runs, first, length):
+        """(B, length, 12, X, Y)"""
+        B, where, values = len(runs), [], []
         for b, (r, t) in enumerate(zip(runs, first)):
             r = self.list[r]; i = slice(r["ptr"][t], r["ptr"][t + length])
             frame = np.repeat(np.arange(b * length, (b + 1) * length), np.diff(r["ptr"][t:t + length + 1]))
             where.append(np.stack([frame, r["cell"][i]])); values.append(np.stack([r[k][i].astype(np.float32) for k in ("people", "mx", "my", "net")]))
-            d = r["due"].astype(np.int64); d = d[(d[:, 0] >= t) & (d[:, 0] < t + length)]
-            due.append(np.stack([((b * length + d[:, 0] - t) * 2 + d[:, 2]) * W + d[:, 1], d[:, 3]]))
-        send = lambda v: torch.from_numpy(np.concatenate(v, 1)).to(self.dev)
-        (f, c), v, d = send(where), send(values), send(due)
+        (f, c), v = self.send(where), self.send(values)
         g = torch.zeros(B * length, 4, int(np.prod(self.floor.shape)), device=self.dev); g[f, :, self.at[c]] = v.T
-        a = torch.zeros(B * length * 2 * W, device=self.dev); a[d[0]] = d[1].float()
-        return g.view(B, length, 4 * LAYERS, *self.floor.shape[1:]), a.view(B, length, 2, W)
+        return g.view(B, length, 4 * LAYERS, *self.floor.shape[1:])
 
-    def batch(self, split, n, length, rng):
-        r, t = rng.choice(self.runs[split], n), rng.integers(0, self.T - length + 1, n)
-        now = t + CONTEXT - 1
-        return *self.windows(r, t, length), self.crush[r, now], self.asked[r, now]
+    def arrivals(self, runs, first, length):
+        """(B, length, 2, cells); [:, k]: people due between frames k and k + 1."""
+        B, W, due = len(runs), len(self.floor.at), []
+        for b, (r, t) in enumerate(zip(runs, first)):
+            d = self.list[r]["due"].astype(np.int64); d = d[(d[:, 0] >= t) & (d[:, 0] < t + length)]
+            due.append(np.stack([((b * length + d[:, 0] - t) * 2 + d[:, 2]) * W + d[:, 1], d[:, 3]]))
+        d = self.send(due); a = torch.zeros(B * length * 2 * W, device=self.dev)
+        return a.index_add(0, d[0], d[1].float()).view(B, length, 2, W)     # add: one cell can be listed more than once
+
+    def send(self, parts):
+        return torch.from_numpy(np.concatenate(parts, 1)).to(self.dev)
+
+    def pick(self, split, n, length, rng):
+        return rng.choice(self.runs[split], n), rng.integers(0, self.T - length + 1, n)
+
+    def unlabelled(self, n, rng):
+        """Grids and arrivals for pre-training."""
+        w = *self.pick("train", n, CONTEXT + ROLLOUT, rng), CONTEXT + ROLLOUT
+        return self.grids(*w), self.arrivals(*w)
+
+    def labelled(self, split, n, rng):
+        """What is seen, who is due, how many steps to skip, then the truth for the SEGMENT steps after those: grids, and
+        whether a crush starts in each step and if that counts. Half the batches skip nothing, so near forecasts stay good."""
+        most = min(FAR, self.T - CONTEXT) - SEGMENT
+        skip = int(rng.integers(1, most + 1)) if most > 0 and rng.random() < 0.5 else 0
+        r, t = self.pick(split, n, CONTEXT + skip + SEGMENT, rng); now = t + CONTEXT - 1
+        end = (now[:, None] + skip + 1 + np.arange(SEGMENT)) * STEP; onset = self.onset[r][:, None]
+        y, ok = (onset > end - STEP) & (onset <= end), (onset > end - STEP) & (end <= self.T * STEP - SETTLE)
+        y, ok = (torch.from_numpy(q.astype(np.float32)).to(self.dev) for q in (y, ok))
+        return self.grids(r, t, CONTEXT), self.arrivals(r, now, skip + SEGMENT), skip, self.grids(r, now + 1 + skip, SEGMENT), y, ok
 
 
 def people_in(g):
@@ -69,37 +92,91 @@ def people_in(g):
 
 
 def losses(model, crush, b):
-    """Head counts at every step up to 60 s, and whether a crush starts."""
-    g, a, y, ok = b; z = model.encode(g[:, :CONTEXT]); pred = model.rollout(z, a[:, CONTEXT - 1:-1])
-    wrong = F.mse_loss(model.count(pred) / COUNT, people_in(g[:, CONTEXT:]) / COUNT) / (model.jepa if hasattr(model, "jepa") else model).walkable
-    return wrong, crush_loss(crush(ask((z[:, -1], pred))), y, ok)
+    """Head counts over SEGMENT steps, and whether a crush starts in any of them.
+
+    Forecasts far ahead start from the model's own earlier forecast, which is not trained through: that would take
+    eight times the time and memory. It learns to go on well from wherever its forecasts have got to."""
+    seen, due, skip, want, y, ok = b; z = model.encode(seen); now = z[:, -1]
+    if skip:
+        with torch.no_grad():
+            z = ahead(model, z, due[:, :skip])
+    pred = model.rollout(z, due[:, skip:])
+    wrong = F.mse_loss(model.count(pred) / COUNT, people_in(want) / COUNT) / (model.jepa if hasattr(model, "jepa") else model).walkable
+    odds = crush(torch.cat([now[:, None], z[:, -1:], pred], 1))
+    missed = F.binary_cross_entropy_with_logits(odds, y, reduction="none") * ok
+    return wrong, missed.sum() / ok.any(1).sum().clamp(min=1)
+
+
+def ahead(model, z, due):
+    """The last CONTEXT summaries after rolling forward, a segment at a time to save memory."""
+    for a in due.split(SEGMENT, 1):
+        z = torch.cat([z, model.rollout(z, a)], 1)[:, -CONTEXT:]
+    return z
+
+
+def moments(T, h):
+    """Frames from which forecasts of h steps are scored: all of them up to 60 s ahead, every fourth beyond, to save time."""
+    s = starts(T)
+    return s if h <= SEGMENT else s[::4]
+
+
+def possible(T):
+    """Which of HORIZONS and WARN the runs are long enough to score."""
+    return [h for h in HORIZONS if (moments(T, h) + h < T).any()], [w for w in WARN if (moments(T, w) * STEP + w * STEP <= T * STEP - SETTLE).any()]
 
 
 @torch.no_grad()
-def forecast(model, crush, D, r, together=8):
-    """One run from every start: people seen (start, 1 + horizons, 3, x, y), forecasts, and the 60 s crush score."""
-    g, a = D.windows([r], [0], D.T); s = torch.as_tensor(starts(D.T), device=D.dev)
-    z = torch.cat([model.encode(q) for q in g.split(20, 1)], 1)[0]; seen, out, score = people_in(g)[0], [], []
-    for q in s.split(together):
-        p = model.rollout(z[q[:, None] + torch.arange(1 - CONTEXT, 1, device=D.dev)], a[0][q[:, None] + torch.arange(FAR, device=D.dev)])
-        out.append(model.count(p[:, [h - 1 for h in HORIZONS]])); score.append(crush(ask((z[q], p)))[:, 1])
-    return torch.stack([seen[s + h] for h in (0, *HORIZONS)], 1), torch.cat(out), torch.cat(score).cpu().numpy()
+def forecast(model, crush, D, r, together=4):
+    """One run. People seen in every frame (T, 3, x, y); forecasts {h: (moment, 3, x, y)} for moments with a true answer;
+    and the chance that a crush starts within w steps {w: (moment,)}."""
+    g, a = D.grids([r], [0], D.T), D.arrivals([r], [0], D.T)[0]; z = torch.cat([model.encode(q) for q in g.split(20, 1)], 1)[0]
+    a = torch.cat([a, a.new_zeros(SEGMENT, *a.shape[1:])]); step = lambda n: torch.arange(n, device=D.dev)
+    hs, ws = possible(D.T); people, risk = {h: [] for h in hs}, {w: [] for w in ws}; s, rare = starts(D.T), set(moments(D.T, FAR))
+    for far, group in ((FAR, [t for t in s if t in rare]), (SEGMENT, [t for t in s if t not in rare])):
+        for q in torch.as_tensor(np.array(group), device=D.dev).split(together):
+            if not len(q):
+                continue
+            last = z[q[:, None] + step(CONTEXT) + 1 - CONTEXT]; now, safe = last[:, -1:], 0.0
+            for k in range(0, far, SEGMENT):
+                # Rows past the end of the run go on with nobody due; nothing is scored there.
+                p = model.rollout(last, a[(q[:, None] + k + step(SEGMENT)).clamp(max=len(a) - 1)])
+                safe = safe + F.logsigmoid(-crush(torch.cat([now, last[:, -1:], p], 1))).cumsum(1)
+                for h in hs:
+                    if k < h <= k + SEGMENT:
+                        fine = q + h < D.T; people[h].append((q[fine], model.count(p[fine, h - k - 1:h - k])[:, 0]))
+                for w in ws:
+                    if k < w <= k + SEGMENT:
+                        risk[w].append((q, 1 - safe[:, w - k - 1].exp()))
+                last = torch.cat([last, p], 1)[:, -CONTEXT:]; safe = safe[:, -1:]
+                if k + int(q.min()) + SEGMENT >= D.T:
+                    break
+    def sort(parts):
+        q, v = (torch.cat(x) for x in zip(*parts)); o = q.argsort(); return q[o], v[o]
+    people = {h: sort(v) for h, v in people.items()}; out = {}
+    for w, v in risk.items():                                       # moments too late for w keep 0; they do not count
+        q, v = sort(v); full = np.zeros(D.T); full[q.cpu().numpy()] = v.double().cpu().numpy(); out[w] = full[moments(D.T, w)]
+    return people_in(g)[0], people, out
 
 
 def score(model, crush, D):
-    """Scores on the test runs; the alarm level is set on the validation runs. Also for 'nothing changes'."""
-    model.eval(); crush.eval(); s = starts(D.T); val, test = D.runs["val"], D.runs["test"]
-    limit = alarm_level(np.stack([forecast(model, crush, D, r)[2] for r in val]), D.onset[val], s, D.T)
-    error, still, total, square, p = [], [], [], [], []
+    """Scores on the test runs; alarm levels are set on the validation runs. Also for 'nothing changes'."""
+    model.eval(); crush.eval(); val, test = D.runs["val"], D.runs["test"]; hs, ws = possible(D.T)
+    risk = [forecast(model, crush, D, r)[2] for r in val]
+    limit = {w: alarm_level(np.stack([q[w] for q in risk]), D.onset[val], moments(D.T, w), D.T, (w,)) for w in ws}
+    add = {h: [] for h in hs}; risk = []                            # per run: both errors, then sum, sum of squares and number of the truth
     for r in test:
-        seen, pred, q = forecast(model, crush, D, r); want = seen[:, 1:].double(); p.append(q); by = lambda v: v.sum((0, 2, 3, 4)).tolist()
-        error.append(by((pred - want) ** 2)); still.append(by((seen[:, :1] - want) ** 2)); total.append(by(want)); square.append(by(want ** 2))
-    error, still, total, square = map(np.array, (error, still, total, square))
-    n = len(s) * LAYERS * float((model.jepa if hasattr(model, "jepa") else model).plan.mask.sum())       # patches with floor, per run
-    mean = total.sum(0) / (n * len(test)); spread = square - 2 * mean * total + n * mean ** 2
-    people = lambda e: {str(h * STEP): dict(r2=float(1 - e[:, i].sum() / spread[:, i].sum()), run_error=e[:, i].tolist(), run_spread=spread[:, i].tolist())
-                        for i, h in enumerate(HORIZONS)}
-    return dict(people=people(error), crush=score_crush(np.stack(p), D.onset[test], s, D.T, limit), crush_scores=np.stack(p).tolist()), people(still)
+        seen, pred, q = forecast(model, crush, D, r); risk.append(q)
+        for h, (t, p) in pred.items():
+            want = seen[t + h].double()
+            add[h].append([float(v) for v in (((p - want) ** 2).sum(), ((seen[t] - want) ** 2).sum(), want.sum(), (want ** 2).sum())] + [len(t)])
+    floor = LAYERS * float((model.jepa if hasattr(model, "jepa") else model).plan.mask.sum()); people, still = {}, {}
+    for h, v in add.items():
+        e, same, total, square, n = np.array(v).T; n = n * floor; mean = total.sum() / n.sum(); spread = square - 2 * mean * total + n * mean ** 2
+        for out, x in ((people, e), (still, same)):
+            out[str(h * STEP)] = dict(r2=float(1 - x.sum() / spread.sum()), run_error=x.tolist(), run_spread=spread.tolist())
+    risk = {w: np.stack([q[w] for q in risk]) for w in ws}
+    return dict(people=people, crush={str(w * STEP): score_crush(p, D.onset[test], moments(D.T, w), D.T, limit[w], (w,)) for w, p in risk.items()},
+                crush_scores={str(w * STEP): p.tolist() for w, p in risk.items()}), still
 
 
 def make(stage, dev):
@@ -123,17 +200,16 @@ def train(stage, a, D, trial=0):
         q = torch.load(half, map_location=D.dev, weights_only=True)
         nets.load_state_dict(q["nets"]); opt.load_state_dict(q["opt"]); plan.load_state_dict(q["plan"]); best, begin = q["best"], q["step"]
     unsup = lambda b: ssl_loss(jepa, b[0], b[1], None, a.lam, per_window=256 // a.batch)
-    length, t0, took = CONTEXT + (FAR if sup else ROLLOUT), time.time(), []
+    t0, took = time.time(), []
     for k in range(begin, trial or a.steps):
         nets.train(); t1 = time.time(); rng = np.random.default_rng([a.seed, k]); torch.manual_seed(a.seed * 10 ** 6 + k)   # so a resumed run is the same run
-        b = D.batch("train", a.batch, length, rng)
         if sup:
-            first, second = losses(model, crush, b); loss = first + second
+            first, second = losses(model, crush, D.labelled("train", a.batch, rng)); loss = first + second
         else:
-            loss, first, second = unsup(b)
+            loss, first, second = unsup(D.unlabelled(a.batch, rng))
         opt.zero_grad(); loss.backward()
         if stage == "world":                                        # keep learning from unlabelled runs too; apart, to save memory
-            (KEEP * unsup(D.batch("train", a.batch, CONTEXT + ROLLOUT, rng))[0]).backward()
+            (KEEP * unsup(D.unlabelled(a.batch, rng))[0]).backward()
         nn.utils.clip_grad_norm_(learn, 1.0); opt.step(); plan.step()
         if trial:
             float(first.detach()); took.append(time.time() - t1); continue
@@ -144,12 +220,12 @@ def train(stage, a, D, trial=0):
             if sup:                                                 # keep the best weights, always judged on the same windows
                 nets.eval(); fixed = np.random.default_rng(1)
                 with torch.no_grad():
-                    v = float(sum(sum(losses(model, crush, D.batch("val", a.batch, length, fixed))) for _ in range(a.checks))) / a.checks
+                    v = float(sum(sum(losses(model, crush, D.labelled("val", a.batch, fixed))) for _ in range(a.checks))) / a.checks
                 if v < best[0]:
                     best = v, copy.deepcopy(nets.state_dict()), k + 1
             save(dict(nets=nets.state_dict(), opt=opt.state_dict(), plan=plan.state_dict(), best=best, step=k + 1), half)
     if trial:
-        return float(np.median(took[trial // 2:])), torch.cuda.max_memory_allocated() / 1e9 if D.dev == "cuda" else 0.0
+        return float(np.mean(took[4:])), torch.cuda.max_memory_allocated() / 1e9 if D.dev == "cuda" else 0.0
     if sup:
         nets.load_state_dict(best[1])
     save(dict(model=model.state_dict(), crush=crush.state_dict(), best_step=best[2]), path + ".pt")
@@ -164,21 +240,26 @@ def save(what, path):
 def table(out, D):
     """All models side by side, with 90% ranges for the differences."""
     S = {k: json.load(open(os.path.join(out, k))) for k in sorted(os.listdir(out)) if k.endswith("-test.json")}
-    got = {m: [v["scores"] for k, v in S.items() if k.startswith(m)] for m in ("tune", "sup", "world")}; test = D.runs["test"]
-    print(f"\n{len(test)} test runs, {(D.onset[test] < NEVER).sum()} reach a crush\n")
-    print("| Forecast | " + " | ".join(f"{h * STEP} s" for h in HORIZONS) + " | Crush warning score | Crushes warned of 30 to 60 s ahead | False alarms |\n|" + "---|" * 8)
-    still = next(iter(S.values()))["nothing changes"]
-    print("| Nothing changes | " + " | ".join(f"{still[str(h * STEP)]['r2']:.3f}" for h in HORIZONS) + " | | | |")
-    for m, q in got.items():
-        if q:
-            mean = lambda f: np.mean([f(s["test"]) for s in q])
-            print(f"| {STAGES[m]} | " + " | ".join(f"{mean(lambda s: s['people'][str(h * STEP)]['r2']):.3f}" for h in HORIZONS) +
-                  f" | {mean(lambda s: s['crush']['ap']):.2f} | {100 * mean(lambda s: s['crush']['caught']):.0f}% of {q[0]['test']['crush']['crushes']} | {100 * mean(lambda s: s['crush']['false_alarms']):.1f}% |")
-    print("\nDifferences, with 90% ranges over test runs")
+    got = {m: [v["scores"] for k, v in S.items() if k.startswith(m)] for m in ("tune", "sup", "world")}; got = {m: q for m, q in got.items() if q}
+    test, (hs, ws) = D.runs["test"], possible(D.T); time_ = lambda h: f"{h * STEP} s" if h < 12 else f"{h * STEP // 60} min"
+    def rows(title, steps, cells):
+        print(f"\n{title}\n\n| Forecast | " + " | ".join(map(time_, steps)) + " |\n|" + "---|" * (len(steps) + 1))
+        for name, f in cells:
+            print(f"| {name} | " + " | ".join(f(str(h * STEP)) for h in steps) + " |")
+    each = lambda f, form: [(STAGES[m], lambda h, q=q: form.format(np.mean([f(s["test"], h) for s in q]))) for m, q in got.items()]
+    print(f"\n{len(test)} test runs, {(D.onset[test] < NEVER).sum()} reach a crush")
+    still, one = next(iter(S.values()))["nothing changes"], next(iter(got.values()))[0]["test"]["crush"]
+    rows("People per patch, share of variation explained", hs, [("Nothing changes", lambda h: f"{still[h]['r2']:.3f}"), *each(lambda s, h: s["people"][h]["r2"], "{:.3f}")])
+    rows("Will a crush start within this time? Average precision", ws, [("Knowing nothing", lambda h: f"{one[h]['chance']:.2f}"), *each(lambda s, h: s["crush"][h]["ap"], "{:.2f}")])
+    rows("Crushes warned of, from half as far ahead", ws, [("Crushes scored", lambda h: str(one[h]["crushes"])), *each(lambda s, h: 100 * s["crush"][h]["caught"], "{:.0f}%")])
+    rows("False alarms, share of quiet moments", ws, each(lambda s, h: 100 * s["crush"][h]["false_alarms"], "{:.1f}%"))
     for x, y in (("world", "tune"), ("tune", "sup"), ("world", "sup")):
-        if got[x] and got[y]:
-            print(f"  {STAGES[x]} - {STAGES[y]}: " + "crush warning score {:+.3f} [{:+.3f}, {:+.3f}], people at 60 s {:+.4f} [{:+.4f}, {:+.4f}]".format(
-                *crush_gain(got[x], got[y], "test", D.onset[test], D.T), *people_gain(got[x], got[y], "test", "60")))
+        if x in got and y in got:
+            at = lambda q, w: [dict(test=dict(crush_scores=s["test"]["crush_scores"][str(w * STEP)])) for s in q]; form = "{:+.3f} [{:+.3f}, {:+.3f}]"
+            rows(f"{STAGES[x]} - {STAGES[y]}, with 90% ranges over test runs", [h for h in hs if h in ws], [
+                ("People", lambda h: form.format(*people_gain(got[x], got[y], "test", h))),
+                ("Crush precision", lambda h: form.format(*crush_gain(at(got[x], int(h) // STEP), at(got[y], int(h) // STEP), "test", D.onset[test], D.T,
+                                                                      frames=moments(D.T, int(h) // STEP), warn=(int(h) // STEP,))))])
 
 
 def options():
@@ -200,7 +281,7 @@ def main(argv=None, runs=None):
     D = Runs(saved_runs(a.runs) if runs is None else runs, dev)
     print(", ".join(f"{len(v)} {k}" for k, v in D.runs.items()) + f" runs in memory, {sum(v.nbytes for r in D.list for v in r.values()) / 1e9:.2f} GB, training on {dev}", flush=True)
     if a.trial:
-        each = {s: train(s, a, D, trial=20) for s in a.stages}
+        each = {s: train(s, a, D, trial=30) for s in a.stages}
         for s, (sec, gb) in each.items():
             print(f"{STAGES[s]}: {sec:.2f} s a step, {gb:.1f} GB on the graphics card, {sec * a.steps / 3600:.1f} h for {a.steps} steps")
         return each

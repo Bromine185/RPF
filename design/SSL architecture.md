@@ -212,7 +212,16 @@ Two models are compared on 10-minute station runs: the JEPA, fine-tuned on label
 
 So **the physics alone is only ahead at 5 s**, unlike in the corridor. It sends everyone in a square the usual way, where a real person keeps to their own route, and it clears jams too fast. Training has to make up for that.
 
-**Scores** are as in section 6b, per 4 m patch and layer, on one test set. There is one station, so nothing here says how well a model would do at another.
+**Up to 8 minutes ahead.** The models step 5 s at a time, so they can go on for any time: 96 steps make 8 minutes.
+
+- **Training.** Each training batch goes through 12 steps (60 s). Half the batches start from what is seen. The others first roll forward 5 s to 7 minutes on the model's own forecast, without training through it, and learn from the 60 s after that. Training through all 96 steps would take about eight times as long.
+- **Crushes.** The crush head gives the chance that a crush starts in each 5 s step. These add up to a chance for any time ahead, so "within 8 minutes" is never less likely than "within 60 s". The corridor models answer 30 s and 60 s as two separate questions instead.
+- **What can be scored.** Runs last 10 minutes and a crush must last 30 s to count, so an 8-minute crush forecast can only be made in the first 90 s of a run, while the station is still filling. At 4 minutes it is the first 330 s. All 129 crushes in the 261 test runs can be scored at every distance.
+- **Arrivals.** The models are told who is due at every door for the whole time ahead. Far forecasts lean on that heavily, and real timetables are much coarser, so those scores will be optimistic.
+
+Beyond 60 s, only every fourth moment of a run is scored, to save time.
+
+**Scores** are as in section 6b, per 4 m patch and layer, on one test set. A crush counts as warned of when the alarm came at least half as far ahead as asked: 30 to 60 s, or 4 to 8 minutes. There is one station, so nothing here says how well a model would do at another.
 
 Map filters run in half precision on a graphics card, for both models alike; the physics does not.
 

@@ -70,10 +70,10 @@ class CrushHead(nn.Module):
 
     Each patch gets a score and the worst patches decide, because labels say when, not where.
     """
-    def __init__(self, dim=32, width=64, floor=1):
+    def __init__(self, dim=32, width=64, floor=1, answers=2):
         super().__init__()
         self.norm = nn.BatchNorm2d(3 * dim)
-        self.net = nn.Sequential(nn.Conv2d(3 * dim + floor, width, 1), nn.GELU(), nn.Conv2d(width, 2, 1))
+        self.net = nn.Sequential(nn.Conv2d(3 * dim + floor, width, 1), nn.GELU(), nn.Conv2d(width, answers, 1))
 
     def forward(self, z, floor):
         """z: (B, 3, dim, x, y); floor: (B, X, Y). Returns (B, 2)."""

@@ -61,8 +61,15 @@ class Packing(unittest.TestCase):
         self.assertEqual(int(b["net"].sum()), int(sum(x[:, 5].sum() for x in frames[::5])))
         self.assertTrue(all(np.array_equal(x[k], y[k]) for x, y in zip(from_bytes(to_bytes([a, made_up(4)])), [a, made_up(4)]) for k in FIELDS))
 
+    def test_people_due_at_neighbouring_doors_are_added_up(self):
+        run = made_up(0); up, n = np.flatnonzero(floor(1).area >= 1), floor(CELL).number
+        big = n[np.ravel_multi_index((floor(1).place[up] // [1, CELL, CELL]).T, floor(CELL).shape)]; pair = up[big == np.bincount(big).argmax()][:2]
+        run["due"] = np.array([[3, pair[0], 0, 5], [3, pair[1], 0, 7], [3, pair[1], 1, 2]], np.uint16)
+        a = station_train.Runs([run], "cpu").arrivals([0], [2], 4)
+        self.assertEqual(a.sum((0, 3)).tolist(), [[0, 0], [12, 2], [0, 0], [0, 0]]); self.assertEqual(float(a.max()), 12)
+
     def test_windows_hold_what_was_packed(self):
-        D = station_train.Runs([made_up(k) for k in range(3)], "cpu"); g, a = D.windows([2, 0], [3, 10], 5)
+        D = station_train.Runs([made_up(k) for k in range(3)], "cpu"); g, a = D.grids([2, 0], [3, 10], 5), D.arrivals([2, 0], [3, 10], 5)
         self.assertEqual(g.shape, (2, 5, 12, 272, 84)); self.assertEqual(float(g[:, :, :3].sum()), 3000)
         r = D.list[0]; self.assertEqual(a[1].sum().item(), r["due"][10:15, 3].sum()); self.assertEqual(a[1, 2, int(r["due"][12, 2]), int(r["due"][12, 1])].item(), r["due"][12, 3])
 
@@ -73,7 +80,7 @@ class Models(unittest.TestCase):
         torch.manual_seed(0); cls.D = station_train.Runs([made_up(k, people=6000) for k in range(2)], "cpu"); cls.m = StationWorldModel().eval()
         for p in (cls.m.nudge[4], cls.m.crowding, cls.m.jepa.predictor.out):
             torch.nn.init.normal_(p.weight, std=0.02)           # as after training: corrections are at work
-        cls.g, cls.a = cls.D.windows([0], [0], CONTEXT + 2)
+        cls.g, cls.a = cls.D.grids([0], [0], CONTEXT + 2), cls.D.arrivals([0], [0], CONTEXT + 2)
 
     def test_nobody_appears_or_vanishes(self):
         with torch.no_grad():
@@ -114,9 +121,44 @@ class Models(unittest.TestCase):
             self.assertTrue(not q.requires_grad or q.grad is not None and q.grad.abs().sum() > 0, name)
 
     def test_jepa_learns_from_unlabelled_runs(self):
-        m = StationModel(); torch.nn.init.normal_(m.predictor.out.weight, std=.01); g, a = self.D.windows([1], [0], CONTEXT + ROLLOUT)
+        m = StationModel(); torch.nn.init.normal_(m.predictor.out.weight, std=.01); g, a = self.D.grids([1], [0], CONTEXT + ROLLOUT), self.D.arrivals([1], [0], CONTEXT + ROLLOUT)
         ssl_loss(m, g, a, None, per_window=32, directions=16)[0].backward()
         self.assertTrue(all(p.grad.abs().sum() > 0 for p in [*m.encoder.parameters(), *m.predictor.parameters()]))
+
+
+    def test_rolling_forward_in_parts_is_the_same(self):
+        g, a = self.D.grids([0], [0], CONTEXT), self.D.arrivals([0], [CONTEXT - 1], 20)
+        with torch.no_grad(), mock.patch.object(station_train, "SEGMENT", 6):
+            for m, close in ((self.m.jepa, 1e-5), (self.m, 0.05)):        # the world model spreads a queue evenly over a patch's doors at each join
+                z = m.encode(g); whole, parts = m.rollout(z, a), station_train.ahead(m, z, a)
+                self.assertLess(float((whole[:, -CONTEXT:] - parts).abs().max()), close)
+
+
+class FarAhead(unittest.TestCase):
+    def test_targets_match_the_run(self):
+        train = [s for s in range(60) if split_of(s) == "train"][:3]
+        D = station_train.Runs([made_up(s, T=120, people=20, onset=400 if i else NEVER) for i, s in enumerate(train)], "cpu"); skips, seen_yes = set(), 0
+        for n in range(60):
+            seen, due, skip, want, y, ok = D.labelled("train", 2, np.random.default_rng(n)); skips.add(skip)
+            self.assertEqual((seen.shape[1], due.shape[1], want.shape[1], y.shape), (CONTEXT, skip + station_train.SEGMENT, station_train.SEGMENT, (2, station_train.SEGMENT)))
+            self.assertLessEqual(float(y.sum(1).max()), 1); self.assertEqual(float((y * (1 - ok)).sum()), 0); seen_yes += int(y.sum())
+            after = y.cumsum(1) - y; self.assertEqual(float((after * ok).sum()), 0)        # once a crush has started, nothing more is asked
+        self.assertIn(0, skips); self.assertGreater(max(skips), 70); self.assertLessEqual(max(skips), 84); self.assertGreater(seen_yes, 0)
+
+    def test_every_distance_is_scored_where_there_is_an_answer(self):
+        class Still(torch.nn.Module):                                   # forecasts that nothing changes, and a fixed chance of a crush per step
+            def encode(self, g): return station_train.people_in(g)
+            def rollout(self, z, due): return z[:, -1:].expand(-1, due.shape[1], -1, -1, -1)
+            def count(self, z): return z
+        D = station_train.Runs([made_up(1, T=120, people=50)], "cpu"); odds = -4.0
+        seen, people, risk = station_train.forecast(Still(), lambda z: torch.full((len(z), z.shape[1] - 2), odds), D, 0)
+        self.assertEqual(list(people), list(station_train.HORIZONS)); self.assertEqual(list(risk), list(station_train.WARN))
+        for h, (t, p) in people.items():
+            self.assertEqual(t.tolist(), [s for s in station_train.moments(120, h) if s + h < 120]); self.assertTrue(torch.equal(p, seen[t]), h)
+        stay = 1 - 1 / (1 + np.exp(-odds))
+        for w, v in risk.items():
+            self.assertEqual(len(v), len(station_train.moments(120, w))); self.assertAlmostEqual(v[0], 1 - stay ** w, places=5)
+            self.assertGreaterEqual(v[0], risk[6][0])
 
 
 class Training(unittest.TestCase):
@@ -148,7 +190,7 @@ class Training(unittest.TestCase):
                 people = json.load(f)["scores"]["test"]["people"]
             self.assertTrue(all(np.isfinite(v["r2"]) for v in people.values()))
         for a, b in (("world", "tune"), ("tune", "sup"), ("world", "sup")):
-            self.assertIn(f"{station_train.STAGES[a]} - {station_train.STAGES[b]}: ", said.getvalue())
+            self.assertIn(f"{station_train.STAGES[a]} - {station_train.STAGES[b]}, with", said.getvalue())
 
 
 if __name__ == "__main__":

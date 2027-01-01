@@ -125,13 +125,13 @@ def world(y):
     m = y + 14
     box(8, m - 6.8, 32, 13.6, c, "Read the 4 snapshots", "first learns from runs without labels,\nby predicting its own next summary\n→ 32 hidden notes per patch", size=13, small=10.5)
     ax.add_patch(FancyBboxPatch((47, y + 2.2), 109, LANE - 13.4, boxstyle="round,pad=0,rounding_size=1.2", fc="#faf8fd", ec=c[1], lw=1.4, ls=(0, (4, 2.5)), zorder=.5))
-    note(101.5, y + 23.4, "repeated for every 5 s: 12 times to reach 60 s", c[1], 12, weight="bold")
+    note(101.5, y + 23.4, "repeated for every 5 s: 12 times to reach 60 s; station: 96 times to reach 8 minutes", c[1], 12, weight="bold")
     box(50, m - 6.8, 29, 13.6, c, "Update the notes", "from the last 4 sets of notes,\nwho is where now,\nand who is due", size=13, small=10.5)
     box(85, m - 6.8, 32, 13.6, c, "Correct the physics", "speed, direction, room and openings\nfor each 2 m square; station: also\nwhich of 6 ways out people take", size=13, small=10.5)
     box(123, m - 6.8, 30, 13.6, c, "Move the people", "once a second, through real openings;\nstation: three levels, joined by\nstairs, escalators and lifts", size=13, small=10.5)
     path([(40, m), (50, m)], c[1]); path([(79, m), (85, m)], c[1]); path([(117, m), (123, m)], c[1])
     path([(138, m - 6.8), (138, y + 4.2), (64.5, y + 4.2), (64.5, m - 6.8)], c[1])
-    result(m, 153, c, "Count the people", "+ will a crush start\nwithin 60 s?")
+    result(m, 153, c, "Count the people", "+ will a crush start?\n(station: up to 8 min)")
 
 
 LANES = [xgboost, gru, tcn, physics, world]
@@ -145,7 +145,7 @@ ax.text(4, height - 11.5, "The models we have built so far. All were tested on t
 y = height - TOP + 7
 box(4, y, 62, 20, BLUE, "Seen: the last 4 snapshots, 5 s apart", "corridor split into 75 patches of 4 m × 4 m;\neach has its head count, movement along and across,\nand the balance of right- and left-walkers")
 box(73, y, 50, 20, PURPLE, "Told: who is due to arrive", "scheduled people at each end,\nfor every 5 s of the forecast")
-box(134, y, 62, 20, RED, "Predicted: people in each patch", "5, 10, 30 and 60 s ahead\n(120, 180 and 300 s planned)")
+box(134, y, 62, 20, RED, "Predicted: people in each patch", "5, 10, 30 and 60 s ahead;\nin the station, up to 8 minutes")
 path([(123, y + 10), (134, y + 10)]); note(69.5, y + 10, "+", INK, 20)
 for i, draw in enumerate(LANES):
     draw(height - TOP - (i + 1) * (LANE + GAP) + GAP)
