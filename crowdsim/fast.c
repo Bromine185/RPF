@@ -2,7 +2,7 @@
 #include <math.h>
 #include <stdint.h>
 
-/* P: cutoff A B k kappa anisotropy sidestep mass turn follow_oncoming loop_length(0 = none) by_heading */
+/* P: cutoff A B k kappa anisotropy sidestep mass turn follow_oncoming loop_length(0 = none) by_heading same_way */
 double pair_forces(int64_t n_pairs, const int64_t *pairs, const double *pos, const double *vel,
                    const double *e, const double *dir, const double *r, const double *P,
                    double *f, double *gap)
@@ -19,7 +19,8 @@ double pair_forces(int64_t n_pairs, const int64_t *pairs, const double *pos, con
         if (dist >= cutoff) continue;
         const double nx = dx / dist, ny = dy / dist;
         const double vx = vel[2 * j] - vel[2 * i], vy = vel[2 * j + 1] - vel[2 * i + 1];
-        const int facing = by_heading ? e[2 * i] * e[2 * j] + e[2 * i + 1] * e[2 * j + 1] < 0 : dir[i] != dir[j];
+        const double alike = e[2 * i] * e[2 * j] + e[2 * i + 1] * e[2 * j + 1];
+        const int facing = by_heading ? alike < 0 : dir[i] != dir[j], other_way = by_heading ? alike < P[12] : facing;
         const double rij = (r[i] + r[j]) * (facing ? turn : 1.0), closing = vx * nx + vy * ny;
         const double c[2] = {-(e[2 * i] * nx + e[2 * i + 1] * ny), e[2 * j] * nx + e[2 * j + 1] * ny};
         const int64_t who[2] = {i, j};
@@ -41,7 +42,7 @@ double pair_forces(int64_t n_pairs, const int64_t *pairs, const double *pos, con
                 if (ex * ny * sgn - ey * nx * sgn < 0) push = -push;
                 f[2 * a] -= ey * push; f[2 * a + 1] += ex * push;
             }
-            if (c[s] > 0 && (follow || !facing) && space < gap[a]) {
+            if (c[s] > 0 && (follow || !other_way) && space < gap[a]) {
                 const double t = 1 - c[s] * c[s];
                 if (dist * sqrt(t > 0 ? t : 0) < rij) gap[a] = space;
             }

@@ -28,6 +28,9 @@ class Forces:
     do: people face to face each waited for the other. Two more changes fixed that:
       follow_oncoming  off: only people going your way count as 'someone ahead'
       turn             people turn their shoulders to squeeze past each other
+    At the head of station stairs people cross at every angle, and those crossing waited for each
+    other for good in the same way. There only people within 60 degrees of your way are followed:
+      same_way         without it the 2 m subway stairs all but closed to one direction
     """
     tau: float = 0.5
     A: float = 200.0
@@ -38,6 +41,7 @@ class Forces:
     headway: float = 0.5          # s; time gap kept to the person ahead (0 = off)
     sidestep: float = 2.0         # 1/s; steer round people closing in from ahead (0 = off)
     follow_oncoming: bool = False # True: also slow down for oncoming people, which locks crowds up
+    same_way: float = 0.5         # station: cosine of the widest angle at which someone goes your way, 60 degrees (guess)
     turn: float = 0.75            # body width towards oncoming people, as a share (1 = off); about chest depth (guess)
     cohesion: float = 1.0         # 1/s2, pull towards the group's shape (guess)
     cohesion_max: float = 1.0     # m/s2, so groups stretch and squeeze (guess)
@@ -53,6 +57,7 @@ class Release:
     bursts_per_min: float = 0.2
     burst_groups: float = 150.0   # mean groups in a burst (Poisson)
     burst_duration: float = 60.0  # s
+    trains: int = 0               # extra bursts that come exactly once, starting in the first minute
 
 
 @dataclass

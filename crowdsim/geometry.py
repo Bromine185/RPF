@@ -49,7 +49,8 @@ class Geometry:
         return np.maximum(c, 0.05)
 
     def width_at(self, x):
-        return sum(y1 - y0 for x0, y0, x1, y1 in self.floor if x0 <= x <= x1)
+        f = self.floor
+        return (f[:, 3] - f[:, 1])[(f[:, 0] <= x) & (x <= f[:, 2])].sum()
 
 
 def corridor(length=100.0, width=12.0, periodic=False):

@@ -16,7 +16,8 @@ def _build():
             if not cc:
                 return None
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            fd, tmp = tempfile.mkstemp(".so", dir=os.path.dirname(out))    # gcc on Windows adds .exe without a suffix; os.close(fd)
+            fd, tmp = tempfile.mkstemp(".so", dir=os.path.dirname(out))    # gcc on Windows adds .exe without a suffix
+            os.close(fd)                              # Windows cannot move an open file
             subprocess.run([cc, "-O3", "-shared", "-fPIC", src, "-o", tmp, "-lm"], check=True, capture_output=True)
             os.replace(tmp, out)                  # safe when several workers build at once
         f = ctypes.CDLL(out).pair_forces
@@ -37,6 +38,6 @@ def pair_forces(pairs, pos, vel, e, direction, r, F, mass, loop, by_heading=Fals
         return None
     c = lambda a: np.ascontiguousarray(a, np.float64)
     f, gap = np.zeros((len(pos), 2)), np.full(len(pos), np.inf)
-    P = np.array([F.cutoff, F.A, F.B, F.k, F.kappa, F.anisotropy, F.sidestep, mass, F.turn, F.follow_oncoming, loop, by_heading], float)
+    P = np.array([F.cutoff, F.A, F.B, F.k, F.kappa, F.anisotropy, F.sidestep, mass, F.turn, F.follow_oncoming, loop, by_heading, F.same_way], float)
     worst = _kernel(len(pairs), np.ascontiguousarray(pairs, np.int64), c(pos), c(vel), c(e), c(direction), c(r), P, f, gap)
     return f, gap, worst

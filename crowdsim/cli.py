@@ -110,7 +110,7 @@ def main(argv=None):
         jobs = [(f"{a.layout}-{k:04d}", make_config(random_settings(k), k), a.layout, a.gap, a.minutes)
                 for k in range(a.first_seed, a.first_seed + a.runs)]
         rows, t0 = [], time.time()
-        print(f"Simulating {a.runs} scenarios on " + ("the graphics card ..." if use_gpu(a.layout, a.cpu) else f"{a.workers} processors ..."))
+        print(f"Simulating {a.runs} scenarios on " + ("the graphics card ..." if use_gpu(a.cpu) else f"{a.workers} processors ..."))
         for k, row in enumerate(run_many(jobs, DATA, a.workers, cpu=a.cpu)):
             rows.append(row); bar((k + 1) / a.runs)
         rows.sort(key=lambda x: x["seed"])

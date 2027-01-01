@@ -11,7 +11,7 @@ from .labels import label
 from .sim import Simulation
 from .station import StationSimulation, trichy
 
-BATCH = 64          # runs simulated together on the graphics card; more is no faster
+BATCH, STATION_BATCH = 64, 16       # runs simulated together on the graphics card; station runs need more memory while they wait for labels
 LAYOUTS = ("corridor", "narrowing", "trichy")
 LEVELS = ("Normal", "Congested", "Critical", "Crush state", "Severe")
 # setting: ((guessed low, guessed high), command-line name, meaning)
@@ -20,18 +20,19 @@ SETTINGS = {
     "bursts_per_min": ((0.0, 1.0), "bursts", "bursts per minute, like a train unloading"),
     "burst_groups": ((50, 600), "burst-size", "groups in each burst"),
     "burst_duration": ((20, 120), "burst-seconds", "seconds each burst takes to unload"),
+    "trains": ((0, 3), "trains", "bursts that come exactly once, in the first minute"),
 }
 
 
-def _end(*v):
-    return dict(zip(SETTINGS, v))
+def _end(*v, trains=0):
+    return dict(zip(SETTINGS, (*v, trains)))
 
 
 # Starting points only; every number is a guess.
 PRESETS = {
     "quiet": dict(left=_end(20, 0, 50, 60), right=_end(20, 0, 50, 60)),
     "rush": dict(left=_end(80, .3, 200, 60), right=_end(80, .3, 200, 60)),
-    "one-train": dict(left=_end(20, 1, 500, 60), right=_end(40, 0, 50, 60)),
+    "one-train": dict(left=_end(20, 0, 500, 60, trains=1), right=_end(40, 0, 50, 60)),
     "two-trains": dict(left=_end(40, 1, 500, 60), right=_end(40, 1, 500, 60)),
 }
 
@@ -39,7 +40,7 @@ PRESETS = {
 def random_settings(seed):
     """Settings drawn evenly and independently for each end."""
     rng = np.random.default_rng([seed, 1])
-    return {e: {k: float(rng.uniform(*r[0])) for k, r in SETTINGS.items()} for e in ("left", "right")}
+    return {e: {k: float(rng.uniform(*r[0])) for k, r in SETTINGS.items() if k != "trains"} for e in ("left", "right")}
 
 
 def make_config(ends, seed=0):
@@ -54,15 +55,19 @@ def make_layout(layout, gap=3.0):
     return trichy() if layout == "trichy" else corridor() if layout == "corridor" else narrowing(gap=gap)
 
 
-def use_gpu(layout, cpu=False):
-    """The graphics card is used whenever there is one, except for the station."""
-    return not cpu and layout != "trichy" and gpu.available()
+def new_run(cfg, layout, gap):
+    return (StationSimulation if layout == "trichy" else Simulation)(make_layout(layout, gap), cfg)
+
+
+def use_gpu(cpu=False):
+    """The graphics card is used whenever there is one."""
+    return not cpu and gpu.available()
 
 
 def run_one(name, cfg, layout, gap, minutes, folder, progress=None, edges=True, cpu=False):
     """Simulate, label, save. Returns a summary row."""
-    t0, on_gpu = time.time(), use_gpu(layout, cpu)
-    s = (StationSimulation if layout == "trichy" else Simulation)(make_layout(layout, gap), cfg)
+    t0, on_gpu = time.time(), use_gpu(cpu)
+    s = new_run(cfg, layout, gap)
     p = progress and (lambda x: progress(0.9 * x))
     if on_gpu:
         r = gpu.simulate([s], minutes * 60, progress=p)[0]
@@ -76,7 +81,7 @@ def run_one(name, cfg, layout, gap, minutes, folder, progress=None, edges=True, 
 
 
 def run_many(jobs, folder, workers, edges=True, cpu=False, start=None):
-    """Run (name, cfg, layout, gap, minutes) jobs of equal length; yields each summary row when it is saved.
+    """Run (name, cfg, layout, gap, minutes) jobs of equal length, all in the station or none; yields each summary row when it is saved.
 
     On the graphics card, runs are simulated in batches while other processes label and save the
     last ones. Otherwise each process does whole runs. jobs may be a generator: it is read as needed.
@@ -84,14 +89,15 @@ def run_many(jobs, folder, workers, edges=True, cpu=False, start=None):
     jobs, busy = iter(jobs), set()
     head = list(itertools.islice(jobs, 1))
     jobs = itertools.chain(head, jobs)
-    on_gpu = bool(head) and use_gpu(head[0][2], cpu)
-    size, limit = (BATCH, 2 * BATCH) if on_gpu else (1, workers)
+    on_gpu = bool(head) and use_gpu(cpu)
+    size = 1 if not on_gpu else STATION_BATCH if head[0][2] == "trichy" else BATCH
+    limit = 2 * size if on_gpu else workers
     with ProcessPoolExecutor(workers, initializer=start) as pool:
         while True:
             batch = list(itertools.islice(jobs, size))
             if on_gpu and batch:
                 t0 = time.time()
-                results = gpu.simulate([Simulation(make_layout(j[2], j[3]), j[1]) for j in batch], batch[0][4] * 60)
+                results = gpu.simulate([new_run(*j[1:4]) for j in batch], batch[0][4] * 60)
                 each = (time.time() - t0) / len(batch)
                 busy |= {pool.submit(_finish_gpu, j, folder, edges, r, each) for j, r in zip(batch, results)}
                 del results

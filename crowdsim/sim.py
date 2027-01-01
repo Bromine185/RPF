@@ -108,6 +108,24 @@ class Simulation:
                 self._wall_near.append(m)
         return zip(self.g.walls, self._wall_near)
 
+    def _wall_forces(self, f):
+        """Add the push of every nearby wall to f."""
+        F = self.c.forces
+        for (x0, y0, x1, y1), who in self._near_walls():
+            if not len(who):
+                continue
+            s = np.array([x1 - x0, y1 - y0]); L2 = s @ s
+            u = np.clip(((self.pos[who] - [x0, y0]) @ s) / L2, 0, 1)
+            d = self.pos[who] - ([x0, y0] + u[:, None] * s)
+            dist = np.sqrt((d ** 2).sum(1)) + 1e-9
+            close = dist < 1.0
+            if close.any():
+                near, dist = who[close], dist[close]
+                nv, ov = d[close] / dist[:, None], np.maximum(self.r[near] - dist, 0)
+                v = self.vel[near]; tang = v - (v * nv).sum(1)[:, None] * nv
+                f[near] += (F.A * np.exp((self.r[near] - dist) / F.B) + F.k * ov)[:, None] * nv \
+                    - (F.kappa * ov)[:, None] * tang
+
     def acceleration(self):
         F, m, n = self.c.forces, self.c.people.mass, len(self.pos)
         e, want = self._steer()
@@ -129,7 +147,9 @@ class Simulation:
             ok = dist < F.cutoff
             i, j, d, dist = i[ok], j[ok], d[ok], dist[ok]
             nv = d / dist[:, None]                      # points from j to i
-            facing = (e[i] * e[j]).sum(1) < 0 if self.by_heading else self.dir[i] != self.dir[j]
+            alike = (e[i] * e[j]).sum(1)
+            facing = alike < 0 if self.by_heading else self.dir[i] != self.dir[j]
+            other_way = alike < F.same_way if self.by_heading else facing
             rij = (self.r[i] + self.r[j]) * np.where(facing, F.turn, 1.0)
             dv = self.vel[j] - self.vel[i]
             cos_i, cos_j = -(e[i] * nv).sum(1), (e[j] * nv).sum(1)  # 1 = straight ahead
@@ -159,23 +179,10 @@ class Simulation:
             if F.headway > 0:
                 gap = np.full(n, np.inf)
                 for a, cos in ((i, cos_i), (j, cos_j)):
-                    ahead = (cos > 0) & (F.follow_oncoming | ~facing) & (dist * np.sqrt(np.maximum(1 - cos ** 2, 0)) < rij)
+                    ahead = (cos > 0) & (F.follow_oncoming | ~other_way) & (dist * np.sqrt(np.maximum(1 - cos ** 2, 0)) < rij)
                     np.minimum.at(gap, a[ahead], np.maximum(dist - rij, 0)[ahead])
                 want = np.minimum(want, gap / F.headway)
-        for (x0, y0, x1, y1), who in self._near_walls():
-            if not len(who):
-                continue
-            s = np.array([x1 - x0, y1 - y0]); L2 = s @ s
-            u = np.clip(((self.pos[who] - [x0, y0]) @ s) / L2, 0, 1)
-            d = self.pos[who] - ([x0, y0] + u[:, None] * s)
-            dist = np.sqrt((d ** 2).sum(1)) + 1e-9
-            close = dist < 1.0
-            if close.any():
-                near, dist = who[close], dist[close]
-                nv, ov = d[close] / dist[:, None], np.maximum(self.r[near] - dist, 0)
-                v = self.vel[near]; tang = v - (v * nv).sum(1)[:, None] * nv
-                f[near] += (F.A * np.exp((self.r[near] - dist) / F.B) + F.k * ov)[:, None] * nv \
-                    - (F.kappa * ov)[:, None] * tang
+        self._wall_forces(f)
         acc = (want[:, None] * e - self.vel) / F.tau + f / m
         if F.cohesion > 0 and (self.gsize > 1).any():
             _, inv, cnt = np.unique(self.gid, return_inverse=True, return_counts=True)

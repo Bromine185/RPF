@@ -9,7 +9,17 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 
-def local_density(xy, geom, R=1.0):
+def share_level(pairs, levels):
+    """Keep pairs of people on the same level (all of them where a layout has only one)."""
+    return pairs if levels is None or not len(pairs) else pairs[(levels[pairs[:, 0]] & levels[pairs[:, 1]]) > 0]
+
+
+def levels_of(frame):
+    """The levels saved with each person, in layouts that have them."""
+    return frame[:, 8].astype(int) if frame.shape[1] > 8 else None
+
+
+def local_density(xy, geom, R=1.0, levels=None):
     """Gaussian kernel exp(-d2/R2)/(pi R2), self included, corrected for walls."""
     if not len(xy):
         return np.zeros(0)
@@ -19,22 +29,22 @@ def local_density(xy, geom, R=1.0):
         t = cKDTree(q, boxsize=[geom.length, 0])
     else:
         t = cKDTree(xy)
-    p = t.query_pairs(2.5 * R, output_type="ndarray")
+    p = share_level(t.query_pairs(2.5 * R, output_type="ndarray"), levels)
     if len(p):
         d = xy[p[:, 0]] - xy[p[:, 1]]
         if geom.periodic:
             d[:, 0] -= geom.length * np.round(d[:, 0] / geom.length)
         w = np.exp(-(d ** 2).sum(1) / R ** 2) / (np.pi * R * R)
         rho += np.bincount(p[:, 0], w, len(xy)) + np.bincount(p[:, 1], w, len(xy))
-    return rho / geom.kernel_share(xy, R)
+    return rho / (geom.kernel_share(xy, R) if levels is None else geom.kernel_share(xy, R, levels))
 
 
-def patches(xy, rho, limit, link, min_area):
+def patches(xy, rho, limit, link, min_area, levels=None):
     """Connected groups above the limit: list of (member indices, area)."""
     idx = np.flatnonzero(rho >= limit)
     if not len(idx):
         return []
-    p = cKDTree(xy[idx]).query_pairs(link, output_type="ndarray")
+    p = share_level(cKDTree(xy[idx]).query_pairs(link, output_type="ndarray"), None if levels is None else levels[idx])
     m = coo_matrix((np.ones(len(p)), (p[:, 0], p[:, 1])), (len(idx),) * 2)
     _, c = connected_components(m, directed=False)
     area = np.bincount(c, 1 / rho[idx])
@@ -65,27 +75,48 @@ def part_window(frames, k, back):
     return a[np.argsort(a[:, 0], kind="stable")]
 
 
-def part_flow(a, part, at, seconds):
-    """As gross_flow, for one rectangle of a branching layout: people whose last
-    crossing state of the line across it differs from their first."""
-    q, lo, hi = part["axis"], part["rect"][1 - part["axis"]], part["rect"][3 - part["axis"]]
-    u, v = a[:, 1 + q], a[:, 2 - q]
-    hit = (a[1:, 0] == a[:-1, 0]) & ((u[1:] < at) != (u[:-1] < at))
-    mid = (v[1:] + v[:-1]) / 2
-    hit &= (mid > lo - 0.3) & (mid < hi + 0.3)
-    _, n = np.unique(a[1:, 0][hit], return_counts=True)
-    return (n % 2).sum() / (seconds / 60) / (hi - lo)
+def patch_flow(a, part, xy, seconds):
+    """Flow past a dense patch of a branching layout, in people per minute per metre: the distance people moved in the
+    area around it, over its size and the time. In a straight passage this is the flow through a line across it, and it
+    also holds where people turn corners or cross. Going back and forth cancels out, and other levels do not count.
+    On stairs, the bridge and in the subway the area is the full width beside the patch. On open floor it is the
+    ground within half a metre of someone in the patch, as the width there says nothing about the patch."""
+    q, r = part["axis"], np.array(part["rect"], float)
+    if part["kind"] in ("stair", "escalator", "lift", "deck", "subway"):
+        r[q], r[q + 2] = max(r[q], xy[:, q].min()), min(r[q + 2], xy[:, q].max())
+        near = None
+    else:
+        r[:2], r[2:] = np.maximum(r[:2], xy.min(0) - .5), np.minimum(r[2:], xy.max(0) + .5)
+        near = cKDTree(xy)
+    size = np.prod(r[2:] - r[:2])
+    if near is not None:
+        side = [np.arange(r[i] + .1, r[i + 2], .2) for i in (0, 1)]
+        size *= np.isfinite(near.query(np.stack(np.meshgrid(*side), -1).reshape(-1, 2), distance_upper_bound=.5)[0]).mean()
+    if a.shape[1] > 8:
+        a = a[(a[:, 8].astype(int) & part["levels"]) > 0]
+    mid, step = (a[1:, 1:3] + a[:-1, 1:3]) / 2, a[1:, 1:3] - a[:-1, 1:3]
+    m = (a[1:, 0] == a[:-1, 0]) & (mid >= r[:2]).all(1) & (mid <= r[2:]).all(1)
+    if near is not None:
+        m[m] = np.isfinite(near.query(mid[m], distance_upper_bound=.5)[0])
+    _, who = np.unique(a[1:][m, 0], return_inverse=True)
+    return np.hypot(np.bincount(who, step[m, 0]), np.bincount(who, step[m, 1])).sum() / size / (seconds / 60)
 
 
-def _part_counts(xy, geom, area):
-    """People per m2 in slices of about `area` m2 along every part."""
-    where, out = geom.locate(xy) if len(xy) else np.zeros(0, int), []
-    for i, p in enumerate(geom.parts):
-        q, r = p["axis"], p["rect"]
-        size = (r[2] - r[0]) * (r[3] - r[1])
-        e = np.linspace(r[q], r[q + 2], max(1, round(size / area)) + 1)
-        out.append(np.histogram(np.clip(xy[where == i, q], r[q], r[q + 2]), e)[0] / (size / (len(e) - 1)))
-    return np.concatenate(out)
+def _part_counts(frames, geom, area):
+    """People per m2 at every time in slices of about `area` m2 along every part. Lifts are meant to be full, so they are left out."""
+    size = (geom.floor[:, 2] - geom.floor[:, 0]) * (geom.floor[:, 3] - geom.floor[:, 1])
+    many = np.array([max(1, round(s / area)) for s in size]); first = np.cumsum(np.append(0, many))
+    # All slices end to end on one line, each part 10 km after the last, so one search finds everyone's slice.
+    ax, away = np.array([p["axis"] for p in geom.parts]), 1e4 * np.arange(len(many))
+    lo, hi = geom.floor[np.arange(len(many)), ax], geom.floor[np.arange(len(many)), ax + 2]
+    starts = np.concatenate([np.linspace(a, b, n + 1)[:-1] + d for a, b, n, d in zip(lo, hi, many, away)])
+    keep = np.repeat([p["kind"] != "lift" for p in geom.parts], many)
+    out = np.zeros((len(frames), first[-1]))
+    for k, f in enumerate(frames):
+        if len(f):
+            i = geom.locate(f[:, 1:3], levels_of(f)); v = np.clip(f[np.arange(len(f)), 1 + ax[i]], lo[i], hi[i])
+            out[k] = np.bincount(np.searchsorted(starts, v + away[i], side="right") - 1, minlength=first[-1])
+    return (out / np.repeat(size / many, many))[:, keep]
 
 
 def _sustained(flag, need):
@@ -126,20 +157,20 @@ def label(times, frames, geom, L):
     dx = L.zone_area / geom.width
     edges = np.linspace(0, geom.length, max(1, round(geom.length / dx)) + 1)
     counts = np.zeros((n, len(edges) - 1)) if not parts else \
-        np.array([_part_counts(f[:, 1:3], geom, L.zone_area) for f in frames])
+        _part_counts(frames, geom, L.zone_area)
     zarea = np.array([(edges[1] - edges[0]) * max(geom.width_at((a + b) / 2), .1) for a, b in zip(edges, edges[1:])])
     back = fr(L.flow_window)
     tracks = None if parts else paths(frames)
     for k, f in enumerate(frames):
-        xy = f[:, 1:3]
+        xy, lv = f[:, 1:3], levels_of(f)
         if not parts:
             counts[k] = np.histogram(xy[:, 0], edges)[0] / zarea
-        rho = local_density(xy, geom, L.density_radius)
+        rho = local_density(xy, geom, L.density_radius, lv)
         peak[k] = rho.max(initial=0)
         window = None
         for lim, store in ((L.crush_density, q6), (L.severe_density, q8)):
             good = []
-            for m, a in patches(xy, rho, lim, L.patch_link, L.patch_area):
+            for m, a in patches(xy, rho, lim, L.patch_link, L.patch_area, lv):
                 if lim == L.crush_density:
                     area[k] = max(area[k], a)
                 x = float(np.clip(xy[m, 0].mean(), 0.01, geom.length - 0.01))
@@ -148,10 +179,10 @@ def label(times, frames, geom, L):
                     continue
                 cap = L.reference_capacity
                 if parts:
-                    p = parts[np.bincount(geom.locate(xy[m])).argmax()]
+                    p = parts[np.bincount(geom.locate(xy[m], None if lv is None else lv[m])).argmax()]
                     window = part_window(frames, k, back) if window is None else window
-                    q = part_flow(window, p, xy[m, p["axis"]].mean(), L.flow_window)
-                    cap = L.stair_capacity if p["kind"] == "stair" else cap
+                    q = patch_flow(window, p, xy[m], L.flow_window)
+                    cap = L.stair_capacity if p["kind"] in ("stair", "escalator") else cap
                 else:
                     q = gross_flow(tracks, k, back, x, geom.width_at(x), L.flow_window)
                 flow[k] = np.nanmin([flow[k], q])

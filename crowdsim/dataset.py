@@ -62,7 +62,7 @@ def generate(folder, runs, minutes, workers, cpu=False):
         if row["minutes"] != minutes:
             raise SystemExit(f"{folder} holds {row['minutes']:g}-minute runs. Use another --folder for {minutes:g} minutes.")
     todo = [k for k in range(FIRST_SEED, FIRST_SEED + runs) if not os.path.exists(os.path.join(folder, "rows", f"{k}.json"))]
-    on_gpu = use_gpu("corridor", cpu)
+    on_gpu = use_gpu(cpu)
     print(f"{runs - len(todo)} of {runs} runs already done, {len(todo)} to go, on "
           + (f"the graphics card and {workers} processors" if on_gpu else f"{workers} processors"), flush=True)
 

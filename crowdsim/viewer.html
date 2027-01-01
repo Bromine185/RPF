@@ -92,9 +92,9 @@ function badge(l){return `<span class="dot ${l>2||l==0?'w':''}" style="backgroun
 function colours(){for(const k of ['ink','ink2','grid','axis','surface','right','left','line','floor','wall','link','d0','d1','d2','d3','l0','l1','l2','l3','l4'])C[k]=css('--'+k)}
 function fit(c,h){const d=devicePixelRatio||1,w=c.clientWidth;if(c.width!=Math.round(w*d)||c.height!=Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d);c.style.height=h+'px'}const g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return[g,w,h]}
 // ---- settings ----
-function slider(id,text,range){const step=range[1]>5?5:.1;return `<div class="slide"><span>${text}</span><b></b><input type="range" id="${id}" min="0" max="${range[1]}" step="${step}" aria-label="${text}"></div>`}
+function slider(id,text,range){const step=range[1]>5?5:id.endsWith('trains')?1:.1;return `<div class="slide"><span>${text}</span><b></b><input type="range" id="${id}" min="0" max="${range[1]}" step="${step}" aria-label="${text}"></div>`}
 function showValues(){document.querySelectorAll('.slide').forEach(s=>{const i=s.querySelector('input');s.querySelector('b').textContent=(+i.value)+(i.dataset.unit||'')})}
-const NAMES={trickle_groups_per_min:'Groups per minute',bursts_per_min:'Bursts per minute',burst_groups:'Groups per burst',burst_duration:'Seconds to unload'};
+const NAMES={trickle_groups_per_min:'Groups per minute',bursts_per_min:'Bursts per minute',burst_groups:'Groups per burst',burst_duration:'Seconds to unload',trains:'Single trains'};
 function preset(){const p=S.presets[$('preset').value];for(const e of ['left','right'])for(const k in S.settings)$(e+k).value=p[e][k];$('name').value=$('preset').value+({narrowing:'-gap',trichy:'-trichy'}[$('layout').value]||'');const st=$('layout').value=='trichy';$('hleft').textContent=st?'Getting off trains':'From the left';$('hright').textContent=st?'Coming from the street':'From the right';showValues()}
 async function setup(){S=await api('/api/setup');
  $('preset').innerHTML=Object.keys(S.presets).map(p=>`<option value="${p}">${p[0].toUpperCase()+p.slice(1).replace('-',' ')}</option>`).join('');$('preset').value='rush';
@@ -118,16 +118,17 @@ async function open(name){fail();try{const i=await api(`/api/run/${name}/info`),
  document.querySelectorAll('.runs button').forEach(b=>b.setAttribute('aria-current',b.dataset.name==name))}catch(x){fail(x)}}
 // ---- people at time t (blended between saved graphs) ----
 const at=()=>{const st=R.times[1]-R.times[0]||1;const k=Math.min(Math.floor(t/st+1e-6),R.times.length-1);return[k,Math.min(t/st-k,1)]};
-function ids(k){if(!R.index[k]){const m=new Map;for(let i=R.ptr[k];i<R.ptr[k+1];i++)m.set(P[i*8],i);R.index[k]=m}return R.index[k]}
-function people(){const[k,a]=at(),out=[],n=k+1<R.times.length?ids(k+1):null;for(let i=R.ptr[k];i<R.ptr[k+1];i++){const q=i*8,j=n&&n.get(P[q]);let x=P[q+1],y=P[q+2];if(j!==undefined&&n){x+=(P[j*8+1]-x)*a;y+=(P[j*8+2]-y)*a}out.push([x,y,q])}return out}
+function ids(k){if(!R.index[k]){const m=new Map;for(let i=R.ptr[k];i<R.ptr[k+1];i++)m.set(P[i*9],i);R.index[k]=m}return R.index[k]}
+function people(){const[k,a]=at(),out=[],n=k+1<R.times.length?ids(k+1):null;for(let i=R.ptr[k];i<R.ptr[k+1];i++){const q=i*9,j=n&&n.get(P[q]);let x=P[q+1],y=P[q+2];if(j!==undefined&&n){x+=(P[j*9+1]-x)*a;y+=(P[j*9+2]-y)*a}out.push([x,y,q])}return out}
 const shade=r=>r<2?C.d0:r<4?C.d1:r<6?C.d2:C.d3;const colour=q=>mode=='dir'?(P[q+6]>0?C.right:C.left):shade(P[q+7]);
 let view={};
 function scene(ppl){const[g,w]=fit($('scene'),$('scene').clientWidth*($('scene').clientWidth<600?.86:.42)),span=(w<600?14:30)*(R.st?2:1),s=w/span,h=$('scene').clientHeight,top=h/2-cy*s;
  const c=Math.max(span/2,Math.min(R.length-span/2,centre)),X=x=>(x-c)*s+w/2,Y=y=>y*s+top;view={X,Y,s,c,span,w,h};
- g.fillStyle=C.floor;for(const f of R.floor)g.fillRect(X(f[0]),Y(f[1]),(f[2]-f[0])*s,(f[3]-f[1])*s);
+ if(R.st){for(const p of R.parts){const f=p.rect;g.globalAlpha=p.levels==1?1:.45;g.fillStyle={stair:C.d1,escalator:C.d1,lift:C.d2,deck:C.link,landing:C.link,subway:C.axis}[p.kind]||C.floor;g.fillRect(X(f[0]),Y(f[1]),(f[2]-f[0])*s,(f[3]-f[1])*s)}g.globalAlpha=1}
+ else{g.fillStyle=C.floor;for(const f of R.floor)g.fillRect(X(f[0]),Y(f[1]),(f[2]-f[0])*s,(f[3]-f[1])*s)}
  const vis=ppl.filter(p=>Math.abs(p[0]-c)<span/2+1&&Math.abs(p[1]-cy)<h/s/2+1);
  if($('links').checked){const r=R.meta.config.edge_radius,cell=new Map;vis.forEach((p,i)=>{const k=Math.floor(p[0]/r)+','+Math.floor(p[1]/r);(cell.get(k)||cell.set(k,[]).get(k)).push(i)});g.strokeStyle=C.link;g.lineWidth=1;g.beginPath();
-  vis.forEach((p,i)=>{const cx=Math.floor(p[0]/r),cy=Math.floor(p[1]/r);for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)for(const j of cell.get((cx+a)+','+(cy+b))||[])if(j>i){const q=vis[j];if((p[0]-q[0])**2+(p[1]-q[1])**2<=r*r){g.moveTo(X(p[0]),Y(p[1]));g.lineTo(X(q[0]),Y(q[1]))}}});g.stroke()}
+  vis.forEach((p,i)=>{const cx=Math.floor(p[0]/r),cy=Math.floor(p[1]/r);for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)for(const j of cell.get((cx+a)+','+(cy+b))||[])if(j>i){const q=vis[j];if((P[p[2]+8]&P[q[2]+8])&&(p[0]-q[0])**2+(p[1]-q[1])**2<=r*r){g.moveTo(X(p[0]),Y(p[1]));g.lineTo(X(q[0]),Y(q[1]))}}});g.stroke()}
  const rad=Math.max(2,.175*s);g.lineWidth=1.5;for(const[x,y,q]of vis){g.beginPath();g.arc(X(x),Y(y),rad,0,7);g.fillStyle=colour(q);g.fill();if(P[q+7]>=6){g.strokeStyle=C.l3;g.lineWidth=2.5;g.stroke()}
   const v=Math.hypot(P[q+3],P[q+4]);if(v>.1){g.strokeStyle=C.surface;g.lineWidth=1.5;g.beginPath();g.moveTo(X(x),Y(y));g.lineTo(X(x)+P[q+3]/v*rad*.85,Y(y)+P[q+4]/v*rad*.85);g.stroke()}}
  g.strokeStyle=C.wall;g.lineWidth=3;g.beginPath();for(const l of R.walls){g.moveTo(X(l[0]),Y(l[1]));g.lineTo(X(l[2]),Y(l[3]))}g.stroke();

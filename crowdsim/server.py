@@ -66,10 +66,11 @@ def make_handler(folder):
                     **{k: numbers(d["label_" + k]) for k in ("peak_density", "patch_area", "patch_flow", "zone_density")})
 
     def people(d):
-        """float32 rows: id, x, y, vx, vy, group size, direction, local density."""
+        """float32 rows: id, x, y, vx, vy, group size, direction, local density, levels (1 = ground)."""
         g, n, ptr = layout_of(json.loads(str(d["meta"]))), d["nodes"], d["node_ptr"]
-        rho = np.concatenate([local_density(n[a:b, :2].astype(float), g) for a, b in zip(ptr, ptr[1:])])
-        return np.column_stack([d["track_id"], n, rho]).astype("<f4").tobytes()
+        lv = d["levels"].astype(int) if "levels" in d else None
+        rho = np.concatenate([local_density(n[a:b, :2].astype(float), g, levels=None if lv is None else lv[a:b]) for a, b in zip(ptr, ptr[1:])])
+        return np.column_stack([d["track_id"], n, rho, np.ones(len(n)) if lv is None else lv]).astype("<f4").tobytes()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):

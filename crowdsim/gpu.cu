@@ -1,4 +1,4 @@
-/* The movement rules of sim.py for many runs at once.
+/* The movement rules of sim.py for many runs at once. The forces are in gpu_rules.cu.
 
    People live in the slots of 1 m floor cells: slot = cell * CAP + k. Cells are refilled every
    REFILL steps, and LAG is the furthest anyone can walk in between, so searching LAG further than
@@ -12,24 +12,9 @@
 struct Run { float length, width; int periodic, gates, walls, nx, ny; unsigned key; int first; };
 struct Person { float v0, off_x, off_y, radius, sign, due, y; int group, group_size, run; };
 
-__device__ int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 __device__ int cell_of(const Run &g, int run, float x, float y)
 {
     return (run * NX + clampi((int)floorf(x), 0, g.nx - 1)) * NY + clampi((int)floorf(y), 0, g.ny - 1);
-}
-
-/* Two normal random numbers from (run, person, step): Philox 4x32-10, then Box-Muller. */
-__device__ float2 noise2(unsigned key, unsigned person, unsigned step)
-{
-    unsigned c0 = person, c1 = step, c2 = 0, c3 = 0, k0 = key, k1 = 0x5EED;
-    for (int i = 0; i < 10; i++) {
-        const unsigned long long a = 0xD2511F53ull * c0, b = 0xCD9E8D57ull * c2;
-        const unsigned n0 = (unsigned)(b >> 32) ^ c1 ^ k0, n2 = (unsigned)(a >> 32) ^ c3 ^ k1;
-        c1 = (unsigned)b; c3 = (unsigned)a; c0 = n0; c2 = n2; k0 += 0x9E3779B9; k1 += 0xBB67AE85;
-    }
-    const float u = (c0 + 0.5f) * 2.3283064365386963e-10f, a = 6.283185307179586f * (c1 * 2.3283064365386963e-10f);
-    const float m = sqrtf(-2 * logf(fminf(u, 0.99999994f)));
-    return make_float2(m * cosf(a), m * sinf(a));
 }
 
 /* Refill, part 1: everyone still inside notes themselves in their new cell. */
@@ -182,7 +167,7 @@ extern "C" __global__ void move(int step, const int *n_active, const int *active
             }
         }
 
-    float fx = 0, fy = 0, gap = 1e30f;
+    Push f = {0, 0, 1e30f};
     const float reach = CUTOFF + LAG;
     int x0 = (int)floorf(p.x - reach), x1 = (int)floorf(p.x + reach);
     if (!g.periodic) { x0 = clampi(x0, 0, g.nx - 1); x1 = clampi(x1, 0, g.nx - 1); }
@@ -201,41 +186,17 @@ extern "C" __global__ void move(int step, const int *n_active, const int *active
                 if (g.periodic) dx -= g.length * rintf(dx / g.length);
                 const float d2 = dx * dx + dy * dy;
                 if (d2 >= CUTOFF * CUTOFF || o == s) continue;
-                const float dist = sqrtf(d2) + 1e-9f, nx = dx / dist, ny = dy / dist;       /* from them to me */
-                const float vx = b.z - p.z, vy = b.w - p.w, closing = vx * nx + vy * ny;
                 const bool facing = body[o] * me.sign < 0;
-                const float rij = (me.radius + fabsf(body[o])) * (facing ? TURN : 1.0f);
-                const float ahead = -(ex * nx + ey * ny), space = fmaxf(dist - rij, 0);     /* 1 = straight ahead */
-                if (dist < rij + 8 * B) {
-                    const float overlap = fmaxf(rij - dist, 0);
-                    const float push = A * expf((rij - dist) / B) * (ANISOTROPY + (1 - ANISOTROPY) * (1 + ahead) / 2);
-                    fx += push * nx + K_BODY * overlap * nx + KAPPA * overlap * (vx - closing * nx);
-                    fy += push * ny + K_BODY * overlap * ny + KAPPA * overlap * (vy - closing * ny);
-                }
-                if (SIDESTEP > 0 && ahead > 0.5f && closing > 0) {
-                    float side = SIDESTEP * MASS * closing * expf(-space);
-                    if (ex * ny - ey * nx < 0) side = -side;
-                    fx -= ey * side; fy += ex * side;
-                }
-                if (ahead > 0 && (FOLLOW_ONCOMING || !facing) && space < gap
-                    && dist * sqrtf(fmaxf(1 - ahead * ahead, 0)) < rij) gap = space;
+                meet(f, dx, dy, d2, b.z - p.z, b.w - p.w, ex, ey, me.radius + fabsf(body[o]), facing, facing);
             }
         }
 
     for (int k = 0; k < g.walls; k++) {
         const float4 w = walls[me.run * WALLS + k];
-        const float sx = w.z - w.x, sy = w.w - w.y;
-        const float u = fminf(fmaxf(((p.x - w.x) * sx + (p.y - w.y) * sy) / (sx * sx + sy * sy), 0), 1);
-        const float dx = p.x - (w.x + u * sx), dy = p.y - (w.y + u * sy), dist = sqrtf(dx * dx + dy * dy) + 1e-9f;
-        if (dist >= 1) continue;
-        const float nx = dx / dist, ny = dy / dist, overlap = fmaxf(me.radius - dist, 0), vn = p.z * nx + p.w * ny;
-        const float push = A * expf((me.radius - dist) / B) + K_BODY * overlap;
-        fx += push * nx - KAPPA * overlap * (p.z - vn * nx);
-        fy += push * ny - KAPPA * overlap * (p.w - vn * ny);
+        lean(f, p.x, p.y, w.x, w.y, w.z - w.x, w.w - w.y, p.z, p.w, me.radius);
     }
 
-    const float want = HEADWAY > 0 ? fminf(me.v0, gap / HEADWAY) : me.v0;
-    float acc_x = (want * ex - p.z) / TAU + fx / MASS, acc_y = (want * ey - p.w) / TAU + fy / MASS;
+    float gx = 0, gy = 0;
     if (COHESION > 0 && me.group_size > 1) {
         float mx = 0, my = 0; int n = 0;
         for (int m = me.group; m < me.group + me.group_size; m++) {
@@ -244,16 +205,11 @@ extern "C" __global__ void move(int step, const int *n_active, const int *active
             if (o.x >= GONE) continue;
             mx += o.x - p.x - people[m].off_x; my += o.y - p.y - people[m].off_y; n++;
         }
-        const float gx = COHESION * (mx / n + me.off_x), gy = COHESION * (my / n + me.off_y);
-        const float limit = fminf(1, COHESION_MAX / (sqrtf(gx * gx + gy * gy) + 1e-9f));
-        acc_x += gx * limit; acc_y += gy * limit;
+        gx = COHESION * (mx / n + me.off_x); gy = COHESION * (my / n + me.off_y);
     }
-    const float2 shake = noise2(g.key, id - g.first, step);
-    float vx = p.z + DT * (acc_x + NOISE * shake.x), vy = p.w + DT * (acc_y + NOISE * shake.y);
-    const float slow = fminf(1, MAX_SPEED / fmaxf(sqrtf(vx * vx + vy * vy), 1e-9f));
-    vx *= slow; vy *= slow;
-    float x = p.x + DT * vx;
+    const float2 v = walk(f, p.z, p.w, ex, ey, me.v0, gx, gy, noise2(g.key, id - g.first, step));
+    float x = p.x + DT * v.x;
     if (g.periodic) x -= g.length * floorf(x / g.length);
     else if ((me.sign > 0 && x > g.length) || (me.sign < 0 && x < 0) || x < -0.3f || x > g.length + 0.3f) x = GONE;
-    P_new[s] = make_float4(x, p.y + DT * vy, vx, vy);
+    P_new[s] = make_float4(x, p.y + DT * v.y, v.x, v.y);
 }

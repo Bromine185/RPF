@@ -22,8 +22,9 @@ def schedule(cfg, geom, duration, rng):
     for direction, rel in ((1, cfg.left), (-1, cfg.right)):
         n = rng.poisson(rel.trickle_groups_per_min * duration / 60)
         times = [rng.uniform(0, duration, n)]
-        for _ in range(rng.poisson(rel.bursts_per_min * duration / 60)):
-            start = rng.uniform(0, duration)
+        n = rng.poisson(rel.bursts_per_min * duration / 60)
+        for k in range(n + int(rel.trains)):
+            start = rng.uniform(0, duration if k < n else min(duration, 60))
             times.append(start + rng.uniform(0, rel.burst_duration, rng.poisson(rel.burst_groups)))
         for t in np.concatenate(times):
             size = int(min(1 + rng.poisson(P.group_poisson_mean), P.group_max))
