@@ -196,7 +196,7 @@ Written before any test run was scored.
 
 ## 6c. Trichy station (code ready, not trained yet)
 
-Two models are compared on 10-minute station runs: the JEPA, fine-tuned on labels, and the physics-guided world model. Both start from the same self-supervised weights. All training runs have labels.
+Two models are compared on 10-minute station runs: the JEPA, fine-tuned on labels, and the physics-guided world model. Both start from the same self-supervised weights. The JEPA's network is also trained on labels alone, from random weights, to show whether pre-training adds anything. All training runs have labels.
 
 **What both see.** The 544 × 168 m that people use, in 2 m squares on three layers (ground, bridge, subway). Stairs and lifts belong to the layer they lead to. Besides the crowd and who is due at which door, both get the same station plan: floor area, walking speed, and the routes people usually take. Without that, a win for the world model could just mean it had been told more.
 

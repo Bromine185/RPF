@@ -135,6 +135,8 @@ class Training(unittest.TestCase):
                 station_train.main(args(b), runs())
             with self.assertRaises(SystemExit):
                 station_train.main([*args(os.path.join(d, "c")), "--stages", "world"], runs())      # nothing to start from
+            station_train.main([*args(b), "--stages", "sup"], runs())                               # labels alone need no pre-training
+            self.assertFalse(os.path.exists(os.path.join(b, "ssl-s0.pt")))
             station_train.main([*args(b), "--stages", "ssl", "tune"], runs())
             self.assertFalse(os.path.exists(os.path.join(b, "world-s0.pt")))
             station_train.main([*args(b), "--stages", "world"], runs())                             # the world model can come later
@@ -145,7 +147,8 @@ class Training(unittest.TestCase):
             with open(os.path.join(a, "world-s0-test.json")) as f:
                 people = json.load(f)["scores"]["test"]["people"]
             self.assertTrue(all(np.isfinite(v["r2"]) for v in people.values()))
-        self.assertIn("World model minus JEPA", said.getvalue())
+        for a, b in (("world", "tune"), ("tune", "sup"), ("world", "sup")):
+            self.assertIn(f"{station_train.STAGES[a]} - {station_train.STAGES[b]}: ", said.getvalue())
 
 
 if __name__ == "__main__":

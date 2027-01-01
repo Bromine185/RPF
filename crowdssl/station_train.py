@@ -3,8 +3,8 @@
 python -m crowdssl.station_train --runs data/<folder of station runs>
 python -m crowdssl.station_train --runs data/<folder> --trial      time a few steps, save nothing
 
-Three stages: the JEPA learns from unlabelled runs, then each model is trained from those weights on head counts
-and crush starts. Safe to stop and start again. Runs stay in memory; only weights and scores are saved.
+Four stages: the JEPA learns from unlabelled runs, then it and the world model are trained from those weights on head
+counts and crush starts. The JEPA's network is also trained on labels alone, to show what pre-training adds. Safe to stop and start again. Runs stay in memory; only weights and scores are saved.
 """
 import argparse, copy, json, math, os, time
 import numpy as np
@@ -20,7 +20,8 @@ from .station_model import StationCrush, StationModel, StationWorldModel
 from .train import KEEP, ask, crush_loss
 from .world_model import COUNT
 
-STAGES = dict(ssl="JEPA, learning without labels", tune="JEPA, fine-tuned", world="Physics-guided world model")
+STAGES = dict(ssl="JEPA, learning without labels", tune="JEPA, fine-tuned", sup="Same network, labels only", world="Physics-guided world model")
+PRETRAINED = "tune", "world"            # stages that start from the weights of ssl
 SPLITS, FAR = ("train", "val", "test"), max(HORIZONS)
 CHECK = 250                             # steps between checks on validation runs, and between saves
 
@@ -112,7 +113,7 @@ def train(stage, a, D, trial=0):
     if D.dev == "cuda":
         torch.cuda.reset_peak_memory_stats()
     torch.manual_seed(a.seed); model, crush = make(stage, D.dev); jepa = model.jepa if stage == "world" else model
-    if sup and not trial:
+    if stage in PRETRAINED and not trial:
         jepa.load_state_dict(torch.load(os.path.join(a.out, f"ssl-s{a.seed}.pt"), map_location=D.dev, weights_only=True)["model"])
     nets = nn.ModuleList([model, crush]); learn = [p for p in nets.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(learn, a.lr, weight_decay=1e-2); warm = max(1, a.steps // 20)
@@ -161,9 +162,9 @@ def save(what, path):
 
 
 def table(out, D):
-    """Both models side by side, with 90% ranges for the difference."""
+    """All models side by side, with 90% ranges for the differences."""
     S = {k: json.load(open(os.path.join(out, k))) for k in sorted(os.listdir(out)) if k.endswith("-test.json")}
-    got = {m: [v["scores"] for k, v in S.items() if k.startswith(m)] for m in ("tune", "world")}; test = D.runs["test"]
+    got = {m: [v["scores"] for k, v in S.items() if k.startswith(m)] for m in ("tune", "sup", "world")}; test = D.runs["test"]
     print(f"\n{len(test)} test runs, {(D.onset[test] < NEVER).sum()} reach a crush\n")
     print("| Forecast | " + " | ".join(f"{h * STEP} s" for h in HORIZONS) + " | Crush warning score | Crushes warned of 30 to 60 s ahead | False alarms |\n|" + "---|" * 8)
     still = next(iter(S.values()))["nothing changes"]
@@ -173,9 +174,11 @@ def table(out, D):
             mean = lambda f: np.mean([f(s["test"]) for s in q])
             print(f"| {STAGES[m]} | " + " | ".join(f"{mean(lambda s: s['people'][str(h * STEP)]['r2']):.3f}" for h in HORIZONS) +
                   f" | {mean(lambda s: s['crush']['ap']):.2f} | {100 * mean(lambda s: s['crush']['caught']):.0f}% of {q[0]['test']['crush']['crushes']} | {100 * mean(lambda s: s['crush']['false_alarms']):.1f}% |")
-    if all(got.values()):
-        print("\nWorld model minus JEPA (90% range over test runs): crush warning score {:+.3f} [{:+.3f}, {:+.3f}], people at 60 s {:+.4f} [{:+.4f}, {:+.4f}]".format(
-            *crush_gain(got["world"], got["tune"], "test", D.onset[test], D.T), *people_gain(got["world"], got["tune"], "test", "60")))
+    print("\nDifferences, with 90% ranges over test runs")
+    for x, y in (("world", "tune"), ("tune", "sup"), ("world", "sup")):
+        if got[x] and got[y]:
+            print(f"  {STAGES[x]} - {STAGES[y]}: " + "crush warning score {:+.3f} [{:+.3f}, {:+.3f}], people at 60 s {:+.4f} [{:+.4f}, {:+.4f}]".format(
+                *crush_gain(got[x], got[y], "test", D.onset[test], D.T), *people_gain(got[x], got[y], "test", "60")))
 
 
 def options():
@@ -184,7 +187,7 @@ def options():
     p.add_argument("--steps", type=int, default=3000, help="per stage"); p.add_argument("--batch", type=int, default=4, help="windows per step")
     p.add_argument("--lr", type=float, default=1e-3); p.add_argument("--lam", type=float, default=0.5); p.add_argument("--seed", type=int, default=0)
     p.add_argument("--checks", type=int, default=32, help="validation batches per check")
-    p.add_argument("--stages", nargs="+", choices=STAGES, default=list(STAGES), help="ssl: JEPA pre-training, which the others need; tune: JEPA fine-tuning; world: world model")
+    p.add_argument("--stages", nargs="+", choices=STAGES, default=list(STAGES), help="ssl: JEPA pre-training, which tune and world need; tune: JEPA fine-tuning; sup: the same network on labels alone; world: world model")
     p.add_argument("--trial", action="store_true", help="time a few steps of each stage and save nothing")
     return p
 
@@ -203,7 +206,7 @@ def main(argv=None, runs=None):
         return each
     if any(not len(v) for v in D.runs.values()):
         raise SystemExit("Training needs runs in all of train, val and test; make more")
-    if "ssl" not in a.stages and not os.path.exists(os.path.join(a.out, f"ssl-s{a.seed}.pt")):
+    if "ssl" not in a.stages and set(PRETRAINED) & set(a.stages) and not os.path.exists(os.path.join(a.out, f"ssl-s{a.seed}.pt")):
         raise SystemExit("The JEPA pre-training comes first: add ssl to --stages")
     os.makedirs(a.out, exist_ok=True)
     for stage in [s for s in STAGES if s in a.stages]:

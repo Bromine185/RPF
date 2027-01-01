@@ -60,9 +60,9 @@ python -m unittest crowdssl.test_crowdssl              tests
 **For Trichy station**, two models have their own version: the JEPA, and the physics-guided world model, which moves people between 2 m squares on all three levels. They have **not been trained yet**. See `design/SSL architecture.md`, section 6c.
 
 ```
-python -m crowdssl.station_train --runs data/<folder>            train both and compare them; can be stopped and resumed
+python -m crowdssl.station_train --runs data/<folder>            train and compare them; can be stopped and resumed
 python -m crowdssl.station_train --runs data/<folder> --trial    time a few steps and save nothing
-python -m crowdssl.station_train --runs data/<folder> --stages ssl tune    the JEPA alone; the world model can be added later
+python -m crowdssl.station_train --runs data/<folder> --stages ssl tune sup    the JEPA, and its network on labels alone; the world model can be added later
 python -m unittest crowdssl.test_station                         tests
 ```
 
