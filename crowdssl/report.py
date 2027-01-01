@@ -6,7 +6,7 @@ from .evaluate import HORIZONS, average_precision, crush_truth, starts
 
 H = [str(h * STEP) for h in HORIZONS]
 NAMES = {"untrained": "Untrained, frozen", "sup": "Trained on labels", "ssl": "Self-supervised, frozen",
-         "tune": "Self-supervised, then fine-tuned"}
+         "tune": "Self-supervised, then fine-tuned", "world": "Physics-guided world model"}
 SPLITS = {"test": "Gap widths like those in training", "test-new-gap": "Gap widths never trained on (4 to 5 m)"}
 
 
@@ -64,7 +64,7 @@ def main(folder="data/ssl-v2"):
                 f"{100 * np.mean([s[k]['crush'][m] for s in q]):.0f}%" for m in ("caught", "false_alarms", "quiet_runs_alarmed")) + " |")
         print("\nDifferences, with 90% ranges over test runs")
         for b in ("all", "few", "tiny"):
-            for x, z in (("tune", "sup"), ("tune", "Linear"), ("ssl", "Linear"), ("ssl", "sup"), ("sup", "Linear"), ("ssl", "untrained")):
+            for x, z in (("world", "tune"), ("world", "sup"), ("world", "Linear"), ("tune", "sup"), ("tune", "Linear"), ("ssl", "Linear"), ("ssl", "sup"), ("sup", "Linear"), ("ssl", "untrained")):
                 p, q = (NAMES[x], b), (NAMES.get(z, z), b)
                 if p in S and q in S:
                     u, v = S[p][1], S[q][1]

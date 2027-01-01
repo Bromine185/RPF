@@ -13,10 +13,12 @@ import torch.nn.functional as F
 from .data import STEP, build, patch_counts
 from .evaluate import HORIZONS, WARN, alarm_level, baselines, crush_truth, score_crush, score_people, starts
 from .model import CONTEXT, ROLLOUT, CrushHead, Model, patches_with_people, ssl_loss
+from .world_model import WorldModel
 
 COUNT = 10.0                                                    # people per patch, to scale targets
 TESTS = ("test", "test-new-gap")
 VAL_SHARE = 8                                                   # one validation run per 8 labelled ones, at least 8
+KEEP = 0.1                                                      # weight of the self-supervised loss in world model training
 CHUNK = 64                                                      # runs scored at a time
 
 
@@ -68,10 +70,15 @@ def crush_loss(p, y, ok):
 def supervised_loss(model, head, crush, b):
     """Head counts at every step up to 60 s, and whether a crush starts."""
     g, a, f, y, ok = b; H = max(HORIZONS)
-    z = model.encode(g[:, :CONTEXT], f)
-    pred = model.rollout(z, a[:, CONTEXT - 1:-1], f, H)
     want = F.avg_pool2d(g[:, CONTEXT:, 0], 4) * 16 / COUNT
-    return F.mse_loss(head(pred.flatten(0, 1))[:, 0], want.flatten(0, 1)), crush_loss(crush(ask((z[:, -1], pred)), f), y, ok)
+    if isinstance(model, WorldModel):
+        now, pred = model(g[:, :CONTEXT], a[:, CONTEXT - 1:-1], f)
+        people = model.count(pred.movedim(2, -1)) / COUNT
+    else:
+        z = model.encode(g[:, :CONTEXT], f); now = z[:, -1]
+        pred = model.rollout(z, a[:, CONTEXT - 1:-1], f, H)
+        people = head(pred.flatten(0, 1))[:, 0].unflatten(0, pred.shape[:2])
+    return F.mse_loss(people, want), crush_loss(crush(ask((now, pred)), f), y, ok)
 
 
 @torch.no_grad()
@@ -154,7 +161,7 @@ def evaluate(model, D, labelled, splits):
     Z, Zv = forecasts(model, D, few, s), forecasts(model, D, val, all_); C = D.C
     flat = lambda z, i: z[:, :, i + 1].permute(0, 1, 3, 4, 2).flatten(0, 3)
     y = lambda r, s, h: torch.tensor(C[r][:, s + h, 0].reshape(-1)).to(D.dev)
-    people = [read_people(flat(Z, i), y(few, s, h), flat(Zv, i), y(val, all_, h)) for i, h in enumerate(HORIZONS)]
+    people = [model.count] * len(HORIZONS) if isinstance(model, WorldModel) else [read_people(flat(Z, i), y(few, s, h), flat(Zv, i), y(val, all_, h)) for i, h in enumerate(HORIZONS)]
     crush = read_crush(D, Z, few, s, Zv, val, all_); limit = alarm_level(crush(Zv, val), D.onset[val], all_, D.T)
     del Z; out = {}
     for k in splits:
@@ -172,6 +179,7 @@ def evaluate(model, D, labelled, splits):
 def options():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--mode", choices=("ssl", "supervised", "untrained", "baselines"), default="ssl")
+    p.add_argument("--model", choices=("jepa", "world"), default="jepa", help="world: with physics, for supervised mode")
     p.add_argument("--lam", type=float, default=0.5); p.add_argument("--dim", type=int, default=32)
     p.add_argument("--rollout", type=int, default=ROLLOUT, help="steps rolled forward in self-supervised training")
     p.add_argument("--steps", type=int, default=3000); p.add_argument("--batch", type=int, default=32)
@@ -195,21 +203,26 @@ def run(a, D=None):
         result["methods"] = baselines(D.C, D.info, few, val, {k: D.runs[k] for k in splits})
     else:
         torch.manual_seed(a.seed); gen = torch.Generator().manual_seed(a.seed); log = []
-        model = Model(a.dim).to(dev); sup = a.mode == "supervised"
-        head, crush = nn.Conv2d(a.dim, 1, 1).to(dev), CrushHead(a.dim).to(dev)
+        world = a.model == "world"; model = (WorldModel if world else Model)(a.dim).to(dev); sup = a.mode == "supervised"
+        head, crush = nn.Conv2d(a.dim, 1, 1).to(dev), CrushHead(model.out_dim if world else a.dim).to(dev)
         steps = 0 if a.mode == "untrained" or a.load else a.steps
         if a.load or a.init:
-            model.load_state_dict(torch.load(a.load or a.init, map_location=dev, weights_only=True))
+            (model.jepa if world and a.init else model).load_state_dict(torch.load(a.load or a.init, map_location=dev, weights_only=True))
         nets = nn.ModuleList([model, head, crush] if sup else [model])
         opt = torch.optim.AdamW(nets.parameters(), a.lr, weight_decay=1e-2); warm = max(1, steps // 20)
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda k: min((k + 1) / warm, .5 + .5 * np.cos(np.pi * k / max(steps, 1))))
         length, best = CONTEXT + (max(HORIZONS) if sup else a.rollout), (float("inf"), None)
         if sup:                                                 # labelled validation windows, always the same ones
             vg = torch.Generator().manual_seed(1); checks = [D.batch(val, 64, length, vg, flip=False) for _ in range(12)]
+        if world and sup and dev == "cuda":                     # replay the recorded forecast: 6 times faster
+            b = D.batch(few, a.batch, length, gen); torch.cuda.make_graphed_callables(model, (b[0][:, :CONTEXT], b[1][:, CONTEXT - 1:-1], b[2]))
         for k in range(steps):
             nets.train(); b = D.batch(few if sup else D.runs["train"], a.batch, length, gen)
             if sup:
                 e, r = supervised_loss(model, head, crush, b); loss = e + r
+                if world:                                       # keep learning from unlabelled runs too
+                    u = D.batch(D.runs["train"], a.batch, CONTEXT + a.rollout, gen)
+                    loss = loss + KEEP * ssl_loss(model.jepa, u[0], u[1], u[2], a.lam)[0]
             else:
                 loss, e, r = ssl_loss(model, b[0], b[1], b[2], a.lam)
             opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(nets.parameters(), 1.0); opt.step(); sched.step()

@@ -1,33 +1,38 @@
 """Train and score every variant in the comparison. Safe to stop and start again.
 
 python -m crowdssl.suite            all variants, three seeds, on the test runs
+python -m crowdssl.suite --help     fewer seeds or labels, other folders
 """
 import os, time
 import torch
 from .train import Data, options, run
 
-SEEDS = (0, 1, 2)
 FEW, TINY = 240, 24                     # labelled runs: about 10% and 1% of the training runs
 
 
-def jobs():
+def jobs(seeds, few, tiny):
     """(name, options). Order matters: later ones load or continue from earlier ones."""
-    for n, k in (("all", 0), ("few", FEW), ("tiny", TINY)):
+    budgets = [("all", 0), ("few", few)] + [("tiny", tiny)] * (tiny > 0)
+    for n, k in budgets:
         yield f"baselines-{n}", dict(mode="baselines", labelled=k)
-    for s in SEEDS:
+    for s in range(seeds):
         yield f"ssl-all-s{s}", dict(seed=s)
-        for n, k in (("all", 0), ("few", FEW), ("tiny", TINY)):
+        for n, k in budgets:
             if k:
                 yield f"ssl-{n}-s{s}", dict(seed=s, labelled=k, load=f"ssl-all-s{s}")
             yield f"sup-{n}-s{s}", dict(mode="supervised", seed=s, labelled=k)
             yield f"tune-{n}-s{s}", dict(mode="supervised", seed=s, labelled=k, init=f"ssl-all-s{s}")
+            yield f"world-{n}-s{s}", dict(mode="supervised", model="world", seed=s, labelled=k, init=f"ssl-all-s{s}")
         yield f"untrained-all-s{s}", dict(mode="untrained", seed=s)
 
 
 def main(argv=None):
-    p = options(); a = p.parse_args(argv); a.split = "test"
+    p = options(); p.add_argument("--seeds", type=int, default=3)
+    p.add_argument("--few", type=int, default=FEW, help="labelled runs in the second budget")
+    p.add_argument("--tiny", type=int, default=TINY, help="labelled runs in the third budget; 0 leaves it out")
+    a = p.parse_args(argv); a.split = "test"
     dev = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
-    todo = [(n, o) for n, o in jobs() if not os.path.exists(os.path.join(a.out, f"{n}-test.json"))]
+    todo = [(n, o) for n, o in jobs(a.seeds, a.few, a.tiny) if not os.path.exists(os.path.join(a.out, f"{n}-test.json"))]
     print(f"{len(todo)} variants to go", flush=True); D, t0 = Data(a.runs, a.out, dev), time.time()
     for i, (n, o) in enumerate(todo):
         o = {k: os.path.join(a.out, v + ".pt") if k in ("load", "init") else v for k, v in o.items()}

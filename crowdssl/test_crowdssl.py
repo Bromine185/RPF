@@ -110,6 +110,8 @@ class T(unittest.TestCase):
                 self.assertEqual(g[k, 2, 0].sum(), np.diff(q["node_ptr"])[10])
                 self.assertEqual(info["arrive"][k].sum(), arrivals(json.loads(str(q["meta"])), 30).sum())
                 self.assertTrue(info["split"][k] == r["split"] and info["onset"][k] == NEVER)
+                q.close()
+            del g                                             # Windows cannot rewrite a file that is still open
             generate(d, 3, 0.5, 2); self.assertEqual(len(build(d, os.path.join(d, "packed"), 2)[0]), 3)
 
 
