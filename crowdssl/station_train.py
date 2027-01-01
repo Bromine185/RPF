@@ -184,6 +184,7 @@ def options():
     p.add_argument("--steps", type=int, default=3000, help="per stage"); p.add_argument("--batch", type=int, default=4, help="windows per step")
     p.add_argument("--lr", type=float, default=1e-3); p.add_argument("--lam", type=float, default=0.5); p.add_argument("--seed", type=int, default=0)
     p.add_argument("--checks", type=int, default=32, help="validation batches per check")
+    p.add_argument("--stages", nargs="+", choices=STAGES, default=list(STAGES), help="ssl: JEPA pre-training, which the others need; tune: JEPA fine-tuning; world: world model")
     p.add_argument("--trial", action="store_true", help="time a few steps of each stage and save nothing")
     return p
 
@@ -196,14 +197,16 @@ def main(argv=None, runs=None):
     D = Runs(saved_runs(a.runs) if runs is None else runs, dev)
     print(", ".join(f"{len(v)} {k}" for k, v in D.runs.items()) + f" runs in memory, {sum(v.nbytes for r in D.list for v in r.values()) / 1e9:.2f} GB, training on {dev}", flush=True)
     if a.trial:
-        each = {s: train(s, a, D, trial=20) for s in STAGES}
+        each = {s: train(s, a, D, trial=20) for s in a.stages}
         for s, (sec, gb) in each.items():
             print(f"{STAGES[s]}: {sec:.2f} s a step, {gb:.1f} GB on the graphics card, {sec * a.steps / 3600:.1f} h for {a.steps} steps")
         return each
     if any(not len(v) for v in D.runs.values()):
         raise SystemExit("Training needs runs in all of train, val and test; make more")
+    if "ssl" not in a.stages and not os.path.exists(os.path.join(a.out, f"ssl-s{a.seed}.pt")):
+        raise SystemExit("The JEPA pre-training comes first: add ssl to --stages")
     os.makedirs(a.out, exist_ok=True)
-    for stage in STAGES:
+    for stage in [s for s in STAGES if s in a.stages]:
         path = os.path.join(a.out, f"{stage}-s{a.seed}")
         if not os.path.exists(path + ".pt"):
             train(stage, a, D)
@@ -213,7 +216,8 @@ def main(argv=None, runs=None):
             with open(path + "-test.json.tmp", "w") as f:
                 json.dump({"args": vars(a), "best_step": q["best_step"], "scores": dict(test=scores), "nothing changes": still}, f)
             os.replace(path + "-test.json.tmp", path + "-test.json")
-    table(a.out, D)
+    if any(f.endswith("-test.json") for f in os.listdir(a.out)):
+        table(a.out, D)
 
 
 if __name__ == "__main__":

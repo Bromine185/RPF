@@ -133,7 +133,11 @@ class Training(unittest.TestCase):
             station_train.main(args(a), runs())
             with mock.patch.object(station_train, "save", stop), self.assertRaises(KeyboardInterrupt):
                 station_train.main(args(b), runs())
-            station_train.main(args(b), runs())
+            with self.assertRaises(SystemExit):
+                station_train.main([*args(os.path.join(d, "c")), "--stages", "world"], runs())      # nothing to start from
+            station_train.main([*args(b), "--stages", "ssl", "tune"], runs())
+            self.assertFalse(os.path.exists(os.path.join(b, "world-s0.pt")))
+            station_train.main([*args(b), "--stages", "world"], runs())                             # the world model can come later
             self.assertEqual(sorted(os.listdir(a)), sorted(os.listdir(b)))
             for s in station_train.STAGES:
                 p, q = (torch.load(os.path.join(k, f"{s}-s0.pt"), map_location="cpu", weights_only=True) for k in (a, b))

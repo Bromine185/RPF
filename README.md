@@ -62,6 +62,7 @@ python -m unittest crowdssl.test_crowdssl              tests
 ```
 python -m crowdssl.station_train --runs data/<folder>            train both and compare them; can be stopped and resumed
 python -m crowdssl.station_train --runs data/<folder> --trial    time a few steps and save nothing
+python -m crowdssl.station_train --runs data/<folder> --stages ssl tune    the JEPA alone; the world model can be added later
 python -m unittest crowdssl.test_station                         tests
 ```
 
