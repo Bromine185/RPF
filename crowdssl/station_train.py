@@ -4,7 +4,8 @@ python -m crowdssl.station_train --runs data/<folder of station runs>
 python -m crowdssl.station_train --runs data/<folder> --trial      time a few steps, save nothing
 
 Four stages: the JEPA learns from unlabelled runs, then it and the world model are trained from those weights on head
-counts and crush starts. The JEPA's network is also trained on labels alone, to show what pre-training adds. Safe to stop and start again. Runs stay in memory; only weights and scores are saved.
+counts and crush starts. The JEPA's network is also trained on labels alone, to show what pre-training adds. Both then
+learn to read off head counts once more, with the rest frozen. Safe to stop and start again. Runs stay in memory; only weights and scores are saved.
 """
 import argparse, copy, json, math, os, time
 import numpy as np
@@ -27,6 +28,7 @@ MINUTES = tuple(12 * m for m in range(1, 9))            # model steps in 1 to 8 
 HORIZONS, WARN = (1, 2, 6, *MINUTES), (6, *MINUTES)     # head counts from 5 s ahead, crush warnings from 30 s
 FAR, SEGMENT = max(HORIZONS), 12                        # steps forecast, and steps trained through at a time
 CHECK = 250                             # steps between checks on validation runs, and between saves
+READ_RUNS, READ_STEPS = 100, 5000       # training runs and steps used to train the JEPA's head counts on their own
 
 
 class Runs:
@@ -235,9 +237,39 @@ def train(stage, a, D, trial=0):
         return float(np.mean(took[4:])), torch.cuda.max_memory_allocated() / 1e9 if D.dev == "cuda" else 0.0
     if sup:
         nets.load_state_dict(best[1])
+    if stage in ("tune", "sup"):
+        learn_counts(model, D, a.seed)
     save(dict(model=model.state_dict(), crush=crush.state_dict(), best_step=best[2]), path + ".pt")
     os.remove(half)
     return model, crush
+
+
+def learn_counts(model, D, seed):
+    """Train the JEPA's head counts again, alone, on finished forecasts from 5 s to 8 minutes ahead. Beside the crush loss,
+    which pulls several times harder, they learn badly. Nothing else changes, so neither do crush warnings."""
+    model.eval(); torch.manual_seed(seed); rng, used, X, Y = np.random.default_rng([seed, 1]), model.plan.used, [], []
+    step = lambda n: torch.arange(n, device=D.dev); on_floor = lambda v: v.flatten(2)[..., used].movedim(1, 2).flatten(0, 1).float()
+    hs = [h for h in HORIZONS if h < D.T - starts(D.T)[0]]
+    with torch.no_grad():
+        for r in rng.permutation(D.runs["train"])[:READ_RUNS]:
+            g, a = D.grids([r], [0], D.T), D.arrivals([r], [0], D.T)[0]; z = torch.cat([model.encode(q) for q in g.split(20, 1)], 1)[0]
+            a, want = torch.cat([a, a.new_zeros(FAR, *a.shape[1:])]), people_in(g)[0] / COUNT; s = starts(D.T)
+            for t in torch.as_tensor(rng.choice(s, min(8, len(s)), replace=False), device=D.dev).split(4):
+                p = model.rollout(z[t[:, None] + step(CONTEXT) + 1 - CONTEXT], a[t[:, None] + step(max(hs))])
+                for h in hs:
+                    fine = t + h < D.T
+                    if fine.any():
+                        x, y = on_floor(p[fine, h - 1]), on_floor(want[t[fine] + h]); i = torch.randint(len(x), (1000,), device=D.dev); X.append(x[i]); Y.append(y[i])
+    X, Y = torch.cat(X), torch.cat(Y); mean, size = X.mean(0), X.std(0) + 1e-6; X = (X - mean) / size
+    for m in model.people:
+        if hasattr(m, "reset_parameters"):
+            m.reset_parameters()
+    opt = torch.optim.Adam(model.people.parameters(), 2e-3); plan = torch.optim.lr_scheduler.CosineAnnealingLR(opt, READ_STEPS)
+    for _ in range(READ_STEPS):
+        i = torch.randint(len(X), (8192,), device=D.dev); loss = F.mse_loss(model.people(X[i][..., None, None])[..., 0, 0], Y[i])
+        opt.zero_grad(); loss.backward(); opt.step(); plan.step()
+    with torch.no_grad():                                           # the first layer takes over the scaling
+        first = model.people[0]; first.weight /= size[:, None, None]; first.bias -= first.weight[..., 0, 0] @ mean
 
 
 def save(what, path):

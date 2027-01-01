@@ -126,6 +126,19 @@ class Models(unittest.TestCase):
         self.assertEqual(float(n[..., m.plan.mask == 0].detach().abs().max()), 0); i = tuple(m.plan.mask.nonzero()[40])
         self.assertTrue(torch.allclose(n[1, 2][(slice(None), *i)], m.people(z[1, 2][(slice(None), *i)][None, :, None, None])[0, :, 0, 0] * 10, atol=1e-4))
 
+    def test_head_counts_are_learned_alone_and_change_nothing_else(self):
+        torch.manual_seed(0); m = StationModel(); before = {k: v.clone() for k, v in m.state_dict().items()}; D = self.D; r = D.runs["train"][:1]
+        g, a = D.grids(r, [0], CONTEXT), D.arrivals(r, [0], CONTEXT + 2); want = station_train.people_in(D.grids(r, [CONTEXT], 2))
+        m.eval(); wrong = lambda: float(((m.count(m.rollout(m.encode(g), a[:, -2:])) - want) ** 2).mean())
+        with torch.no_grad():
+            first = wrong()
+        with mock.patch.object(station_train, "READ_STEPS", 60), mock.patch.object(station_train, "READ_RUNS", 1):
+            station_train.learn_counts(m, D, 0)
+        with torch.no_grad():
+            self.assertLess(wrong(), 0.8 * first)
+        for k, v in m.state_dict().items():
+            self.assertEqual(torch.equal(v, before[k]), not k.startswith("people."), k)
+
     def test_jepa_learns_from_unlabelled_runs(self):
         m = StationModel(); torch.nn.init.normal_(m.predictor.out.weight, std=.01); g, a = self.D.grids([1], [0], CONTEXT + ROLLOUT), self.D.arrivals([1], [0], CONTEXT + ROLLOUT)
         ssl_loss(m, g, a, None, per_window=32, directions=16)[0].backward()
@@ -237,7 +250,7 @@ class Training(unittest.TestCase):
             real(what, path); calls.append(path)
             if len(calls) == 1:
                 raise KeyboardInterrupt
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(station_train, "CHECK", 1), contextlib.redirect_stdout(io.StringIO()) as said:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(station_train, "CHECK", 1), mock.patch.object(station_train, "READ_STEPS", 3), contextlib.redirect_stdout(io.StringIO()) as said:
             a, b = (os.path.join(d, k) for k in "ab"); args = lambda out: ["--steps", "2", "--batch", "1", "--checks", "1", "--out", out]
             station_train.main(args(a), runs())
             with mock.patch.object(station_train, "save", stop), self.assertRaises(KeyboardInterrupt):
