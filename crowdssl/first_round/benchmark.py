@@ -5,10 +5,8 @@
     python -m crowdssl.first_round.report data/corridor-v2                              tables
 
 4-minute runs are scored 5, 10, 30 and 60 s ahead; 8-minute runs also 120, 180 and 300 s.
-Finished work is skipped, so it can be stopped and resumed. Sets of runs so far, in data/:
-    ssl (runs in data/ itself)   4 minutes, movement rules before the two-way gap fix
-    ssl-long                     8 minutes, movement rules before the two-way gap fix
-    corridor-v2                  4 minutes, current rules
+Finished work is skipped, so it can be stopped and resumed. The set in use is data/corridor-v2: 4 minutes, current
+movement rules. data/ssl keeps only the scores of the first round, from before the two-way gap fix.
 """
 import argparse, json, os, time
 from crowdsim.engine import make_config, random_settings, run_many
@@ -89,8 +87,6 @@ def main():
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     a = p.parse_args()
     if a.make_runs:
-        if a.folder == OUT:
-            p.error("give the new runs their own --folder")
         return make_runs(a.folder, a.make_runs, a.workers, a.cpu)
     run_self_supervised(a.folder, a.split, a.seeds)
     run_supervised(a.folder, a.split, a.seeds)

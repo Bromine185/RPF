@@ -14,20 +14,18 @@ from .evaluate import baselines, horizons, score, starts
 from .model import CONTEXT, ROLLOUT, Model, patches_with_people, ssl_loss
 
 TRAIN, VAL, TEST = np.arange(0, 40), np.arange(40, 48), np.arange(48, 64)   # whole runs
-OUT = "data/ssl"
+OUT = "data/corridor-v2"
 COUNT = 10.0                                                    # people per patch, to scale targets
 
 
 def dataset(out=OUT):
-    """Grids of the 64 corridor runs, cached after the first call. The first set of runs is in data/;
-    any other set shares a folder with its results."""
-    folder, f = "data" if out == OUT else out, os.path.join(out, "grids.npz")
+    """Grids of the 64 corridor runs, cached after the first call. They share a folder with their results."""
+    f = os.path.join(out, "grids.npz")
     if not os.path.exists(f):
-        paths = [os.path.join(folder, f"corridor-{k:04d}.npz") for k in range(64)]
+        paths = [os.path.join(out, f"corridor-{k:04d}.npz") for k in range(64)]
         gone = [p for p in paths if not os.path.exists(p)]
         if gone:
-            raise SystemExit(f"Missing {len(gone)} runs. Make them with: ./crowd sweep --runs 64 --minutes 4")
-        os.makedirs(out, exist_ok=True)
+            raise SystemExit(f"Missing {len(gone)} runs. Make them with: python -m crowdssl.first_round.benchmark --folder {out} --make-runs 4")
         g, a = load_runs(paths); np.savez(f + ".tmp.npz", g=g, a=a); os.replace(f + ".tmp.npz", f)
     d = np.load(f)
     return d["g"], d["a"]

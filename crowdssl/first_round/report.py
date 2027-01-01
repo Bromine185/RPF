@@ -1,4 +1,4 @@
-"""Tables from the scored test runs.   python -m crowdssl.first_round.report [data/ssl-long]"""
+"""Tables from the scored test runs.   python -m crowdssl.first_round.report [data/corridor-v2]"""
 import glob, json, sys
 import numpy as np
 
@@ -14,7 +14,7 @@ COMPARISONS += [(m, other, "few") for m in ("xgb", "gru", "tcn") for other in ("
 COMPARISONS += [("physics", other, n) for n in ("all", "few") for other in ("xgb", "gru", "ssl", "tune", "sup", "ssl60", "tune60", "sup60")]
 
 
-def load(folder="data/ssl"):
+def load(folder="data/corridor-v2"):
     """{(method, 'all' or 'few'): [scores of each seed]}"""
     b = json.load(open(f"{folder}/baselines-test.json"))
     out = {("Nothing changes", "all"): [b["all"]["nothing changes"]]}
