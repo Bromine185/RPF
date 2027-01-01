@@ -21,15 +21,17 @@ class Block(nn.Module):
 
 
 class Encoder(nn.Module):
-    """Grid (B, 4, X, Y) -> summary z (B, dim, X/4, Y/4). A floor mask marks walkable cells."""
-    def __init__(self, dim=32, width=32):
+    """Grid (B, 4, X, Y) -> summary z (B, dim, X/4, Y/4). A floor mask marks walkable cells.
+
+    The station has more channels and 2 m cells: then `shrink` is 1, as a patch is only 2 cells wide."""
+    def __init__(self, dim=32, width=32, scale=SCALE, floor=1, shrink=2):
         super().__init__()
         w = width
-        self.register_buffer("scale", torch.tensor(SCALE)[:, None, None])
+        self.register_buffer("scale", torch.as_tensor(scale)[:, None, None])
         self.body = nn.Sequential(
-            nn.Conv2d(5, w, 3, padding=1), Block(w),
+            nn.Conv2d(len(scale) + floor, w, 3, padding=1), Block(w),
             nn.Conv2d(w, 2 * w, 2, 2), Block(2 * w), Block(2 * w),
-            nn.Conv2d(2 * w, 3 * w, 2, 2), Block(3 * w), Block(3 * w))
+            nn.Conv2d(2 * w, 3 * w, shrink, shrink), Block(3 * w), Block(3 * w))
         self.project = nn.Sequential(nn.Conv2d(3 * w, 128, 1), nn.BatchNorm2d(128), nn.GELU(), nn.Conv2d(128, dim, 1))
 
     def forward(self, g, floor):
@@ -38,9 +40,9 @@ class Encoder(nn.Module):
 
 class Predictor(nn.Module):
     """Last CONTEXT summaries + arrivals in the next step + floor -> summary one step later."""
-    def __init__(self, dim=32, width=96, depth=4):
+    def __init__(self, dim=32, width=96, depth=4, told=2):
         super().__init__()
-        self.inp = nn.Conv2d(CONTEXT * dim + 2, width, 1)
+        self.inp = nn.Conv2d(CONTEXT * dim + told, width, 1)
         self.blocks = nn.ModuleList(nn.Sequential(
             nn.GroupNorm(1, width), nn.GELU(), nn.Conv2d(width, width, 3, padding=1),
             nn.GroupNorm(1, width), nn.GELU(), nn.Conv2d(width, width, 3, padding=1)) for _ in range(depth))
@@ -53,7 +55,11 @@ class Predictor(nn.Module):
         a = zs.new_zeros(B, 1, X, Y)
         a[:, 0, 0] = arrive[:, :1] / 20                  # people enter at the end columns
         a[:, 0, -1] = arrive[:, 1:] / 20
-        h = self.inp(torch.cat([zs.reshape(B, C * D, X, Y), a, floor], 1))
+        return self.step(zs, torch.cat([a, floor], 1))
+
+    def step(self, zs, told, more=0):
+        """told: maps of who is due and of the floor; more: anything to add to the first layer."""
+        h = self.inp(torch.cat([zs.flatten(1, 2), told], 1)) + more
         for b in self.blocks:
             h = h + b(h)
         return zs[:, -1] + self.out(h)
@@ -64,18 +70,26 @@ class CrushHead(nn.Module):
 
     Each patch gets a score and the worst patches decide, because labels say when, not where.
     """
-    def __init__(self, dim=32, width=64):
+    def __init__(self, dim=32, width=64, floor=1):
         super().__init__()
         self.norm = nn.BatchNorm2d(3 * dim)
-        self.net = nn.Sequential(nn.Conv2d(3 * dim + 1, width, 1), nn.GELU(), nn.Conv2d(width, 2, 1))
+        self.net = nn.Sequential(nn.Conv2d(3 * dim + floor, width, 1), nn.GELU(), nn.Conv2d(width, 2, 1))
 
     def forward(self, z, floor):
         """z: (B, 3, dim, x, y); floor: (B, X, Y). Returns (B, 2)."""
-        h = self.net(torch.cat([self.norm(z.flatten(1, 2)), F.avg_pool2d(floor[:, None], PATCH)], 1)).flatten(2)
+        return self.worst(z, F.avg_pool2d(floor[:, None], PATCH))
+
+    def worst(self, z, floor):
+        h = self.net(torch.cat([self.norm(z.flatten(1, 2)), floor], 1)).flatten(2)
         return h.logsumexp(-1) - np.log(h.shape[-1])
 
 
 class Model(nn.Module):
+    walkable = 1.0      # share of the patches that have any floor
+
+    def occupied(self, g):
+        return patches_with_people(g)
+
     def __init__(self, dim=32, width=32, pred_width=96):
         super().__init__()
         self.encoder, self.predictor = Encoder(dim, width), Predictor(dim, pred_width)
@@ -121,11 +135,11 @@ def ssl_loss(model, g, arrive, floor, lam=0.5, per_window=8, directions=256):
     """g: (B, CONTEXT + steps, 4, X, Y); arrive[:, k]: people due between frames k and k + 1."""
     z = model.encode(g, floor)
     pred = model.rollout(z[:, :CONTEXT], arrive[:, CONTEXT - 1:-1], floor, z.shape[1] - CONTEXT)
-    error = F.mse_loss(pred, z[:, CONTEXT:])
+    error = F.mse_loss(pred, z[:, CONTEXT:]) / model.walkable
     # Per time step, on a few random occupied patches of each window: empty patches SHOULD
     # look alike, and neighbouring patches are near-copies.
     B, T, D = z.shape[:3]
-    flat, occupied = z.flatten(3).transpose(2, 3), patches_with_people(g).flatten(2)
+    flat, occupied = z.flatten(3).transpose(2, 3), model.occupied(g).flatten(2)
     pick = torch.rand_like(occupied).topk(per_window, -1).indices
     s = flat.gather(2, pick[..., None].expand(-1, -1, -1, D)).transpose(0, 1).flatten(1, 2)
     w = occupied.gather(2, pick).transpose(0, 1).flatten(1, 2)

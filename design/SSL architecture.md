@@ -194,6 +194,28 @@ Written before any test run was scored.
 >
 > The crush rule is NOT fitted to Indian conditions, and two-way flow through a gap may be too slow in the simulator. Good scores here mean the model predicts *the simulator's* crushes, not real ones.
 
+## 6c. Trichy station (code ready, not trained yet)
+
+Two models are compared on 10-minute station runs: the JEPA, fine-tuned on labels, and the physics-guided world model. Both start from the same self-supervised weights. All training runs have labels.
+
+**What both see.** The 544 × 168 m that people use, in 2 m squares on three layers (ground, bridge, subway). Stairs and lifts belong to the layer they lead to. Besides the crowd and who is due at which door, both get the same station plan: floor area, walking speed, and the routes people usually take. Without that, a win for the world model could just mean it had been told more.
+
+**The usual routes** come from sending the people of eight made-up schedules (seeds 0 to 7, not in the data) along their quickest ways. They use the simulator's own shares of exits and lift users, so they are as much a guess as those are.
+
+**What the world model adds.** Once a second it moves people between squares that are really joined. What gets through an opening is limited to 1.2 people/s per metre, 0.9 on stairs, 0.9 per escalator and 13 per lift a minute. The first two are the most seen in five training runs. The network corrects ways out, speed, room and openings.
+
+| | |
+|---|---|
+| Nobody appears or vanishes | tested |
+| Untrained physics, 8 runs, people per patch at 5 / 10 / 30 / 60 s | R² 0.92 / 0.86 / 0.72 / 0.57 |
+| Assuming nothing changes, same runs | 0.90 / 0.87 / 0.82 / 0.75 |
+
+So **the physics alone is only ahead at 5 s**, unlike in the corridor. It sends everyone in a square the usual way, where a real person keeps to their own route, and it clears jams too fast. Training has to make up for that.
+
+**Scores** are as in section 6b, per 4 m patch and layer, on one test set. There is one station, so nothing here says how well a model would do at another.
+
+Map filters run in half precision on a graphics card, for both models alike; the physics does not.
+
 ## 7. Order of work
 
 1. ~~Train the version without the graph encoder, and check λ = 0.~~ Done, section 6a.

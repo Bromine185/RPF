@@ -118,13 +118,29 @@ def physics(y):
     result(m, 153, c, "Count the people", "right + left walkers")
 
 
-LANES = [xgboost, gru, tcn, physics]
+def world(y):
+    c = PURPLE
+    lane(y, c, "Physics-guided world model", "A pre-trained network senses how the crowd behaves; physics keeps count of the people. Starts as plain physics.",
+         "about 1.0 million trainable values")
+    m = y + 14
+    box(8, m - 6.8, 32, 13.6, c, "Read the 4 snapshots", "first learns from runs without labels,\nby predicting its own next summary\n→ 32 hidden notes per patch", size=13, small=10.5)
+    ax.add_patch(FancyBboxPatch((47, y + 2.2), 109, LANE - 13.4, boxstyle="round,pad=0,rounding_size=1.2", fc="#faf8fd", ec=c[1], lw=1.4, ls=(0, (4, 2.5)), zorder=.5))
+    note(101.5, y + 23.4, "repeated for every 5 s: 12 times to reach 60 s", c[1], 12, weight="bold")
+    box(50, m - 6.8, 29, 13.6, c, "Update the notes", "from the last 4 sets of notes,\nwho is where now,\nand who is due", size=13, small=10.5)
+    box(85, m - 6.8, 32, 13.6, c, "Correct the physics", "speed, direction, room and openings\nfor each 2 m square; station: also\nwhich of 6 ways out people take", size=13, small=10.5)
+    box(123, m - 6.8, 30, 13.6, c, "Move the people", "once a second, through real openings;\nstation: three levels, joined by\nstairs, escalators and lifts", size=13, small=10.5)
+    path([(40, m), (50, m)], c[1]); path([(79, m), (85, m)], c[1]); path([(117, m), (123, m)], c[1])
+    path([(138, m - 6.8), (138, y + 4.2), (64.5, y + 4.2), (64.5, m - 6.8)], c[1])
+    result(m, 153, c, "Count the people", "+ will a crush start\nwithin 60 s?")
+
+
+LANES = [xgboost, gru, tcn, physics, world]
 
 height = TOP + FOOT + len(LANES) * (LANE + GAP)
 fig, ax = plt.subplots(figsize=(20, height / 10), dpi=130)
 ax.set_xlim(0, WIDTH); ax.set_ylim(0, height); ax.axis("off"); fig.subplots_adjust(0, 0, 1, 1)
-ax.text(4, height - 6, "How many people will be in each part of the corridor?", fontsize=26, weight="bold", color=INK, va="center")
-ax.text(4, height - 11.5, "The models we have built so far. All get the same information and answer the same question; only the middle differs.",
+ax.text(4, height - 6, "How many people will be in each part of the corridor or station?", fontsize=26, weight="bold", color=INK, va="center")
+ax.text(4, height - 11.5, "The models we have built so far. All were tested on the corridor; the world model also has a version for Trichy station, not trained yet.",
         fontsize=14, color=GREY, va="center")
 y = height - TOP + 7
 box(4, y, 62, 20, BLUE, "Seen: the last 4 snapshots, 5 s apart", "corridor split into 75 patches of 4 m × 4 m;\neach has its head count, movement along and across,\nand the balance of right- and left-walkers")
@@ -133,5 +149,5 @@ box(134, y, 62, 20, RED, "Predicted: people in each patch", "5, 10, 30 and 60 s 
 path([(123, y + 10), (134, y + 10)]); note(69.5, y + 10, "+", INK, 20)
 for i, draw in enumerate(LANES):
     draw(height - TOP - (i + 1) * (LANE + GAP) + GAP)
-note(4, 4, "XGBoost stops adding trees, and the networks keep their best version (of 3,000 training steps), using 8 separate validation runs.", ha="left", size=12)
+note(4, 4, "XGBoost stops adding trees, and the networks keep their best version (of 3,000 training steps), using separate validation runs.", ha="left", size=12)
 fig.savefig(os.path.join(os.path.dirname(os.path.abspath(__file__)), "Model architectures.png"), facecolor="white")
