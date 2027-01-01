@@ -11,17 +11,18 @@ import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
-from torch.utils.checkpoint import checkpoint
+from . import cuda
 from .data import PATCH, SCALE, STEP
-from .model import CONTEXT, CrushHead, Encoder, Model, Predictor, lean
+from .model import CONTEXT, CrushHead, Encoder, Model, Predictor, channels_last, lean
 from .station_data import BACK, CELL, EAST, FLOW, LAYERS, LEAVE, NORTH, SOUTH, WEST, ways
-from .world_model import COUNT, FULL, walking_speed, zero
+from .world_model import COUNT, FULL, JAM, walking_speed, zero
 
 PLAN = 6 * LAYERS                       # floor area, walking speed, and the usual way to go (x, y) for each kind of person
 DUE, QUEUE = 5.0, 10.0                  # people due per patch and step, and queueing per patch, to keep inputs near 1
 CROWD = 2 * LAYERS * (PATCH // CELL) ** 2       # summary channels that hold the people
 DOOR = 2 * FLOW                         # people/s who can enter a cell from a train or the street
 NUDGES = 16                             # per cell: 6 ways out and speed for each kind of person, room, openings
+MOST = 0.9                              # share of the people in a cell who can take one way out in a second
 FIRMNESS = 3.0                          # the network can make a way out at most e^3 times likelier, or less likely
 
 
@@ -39,7 +40,7 @@ def take(v, i):
 class Plan(nn.Module):
     """What never changes about the station. Not saved with the weights."""
     def __init__(self):
-        super().__init__()
+        super().__init__(); self.links = None
         w = ways(); f = w.floor; self.shape = f.shape; x, y = (n * CELL // PATCH for n in f.shape[1:]); self.patches = x, y
         keep = lambda k, v: self.register_buffer(k, torch.as_tensor(np.asarray(v)), persistent=False)
         real = lambda v: np.asarray(v, np.float32)
@@ -55,6 +56,12 @@ class Plan(nn.Module):
         plan = grid(torch.cat([self.area[None] / CELL ** 2, self.pace[None], head]), self.at, self.shape).flatten(0, 1)
         keep("plan", plan); keep("coarse", F.avg_pool2d(plan, PATCH // CELL))
         keep("mask", (torch.bincount(self.patch, minlength=x * y) > 0).float().view(x, y))
+
+    def physics(self):
+        """What the CUDA version of the physics needs to know about the station."""
+        if self.links is None or self.links[0].device != self.next.device:
+            self.links = self.next.int().contiguous(), self.back.int().contiguous()
+        return *self.links, self.area, self.pace, self.fits, (("CELL", float(CELL)), ("JAM", JAM), ("FULL", FULL), ("DOOR", DOOR), ("MOST", MOST))
 
     def due(self, arrive):
         """(B, 2, cells) -> (B, 2, x, y)"""
@@ -83,7 +90,9 @@ class StationModel(Model):
     def __init__(self, size="1m"):
         nn.Module.__init__(self); dim = SIZES[size]["dim"]
         self.out_dim, self.plan = dim, Plan(); self.encoder, self.predictor = jepa_parts(size)
-        self.walkable = float(self.plan.mask.mean()); self.people = nn.Conv2d(dim, LAYERS, 1)
+        self.walkable = float(self.plan.mask.mean())
+        # A single layer is not enough: it cannot read even the crowd of this moment from a good summary.
+        self.people = nn.Sequential(nn.Conv2d(dim, 256, 1), nn.GELU(), nn.Conv2d(256, 256, 1), nn.GELU(), nn.Conv2d(256, LAYERS, 1))
 
     def occupied(self, g):
         return (F.avg_pool2d(g[:, :, :LAYERS].sum(2), PATCH // CELL) > 0).float()
@@ -110,7 +119,8 @@ class StationModel(Model):
 
     def count(self, z):
         """Summaries (B, T, dim, x, y) -> people on each layer of each patch (B, T, 3, x, y)."""
-        return self.people(z.flatten(0, 1)).unflatten(0, z.shape[:2]) * COUNT
+        floor = self.people(take(z.flatten(0, 1).flatten(2), self.plan.used)[..., None])[..., 0] * COUNT      # nobody is off the floor
+        return floor.new_zeros(*floor.shape[:2], self.plan.mask.numel()).index_copy(2, self.plan.used, floor).unflatten(2, self.plan.patches).unflatten(0, z.shape[:2])
 
 
 class StationWorldModel(nn.Module):
@@ -156,7 +166,7 @@ class StationWorldModel(nn.Module):
         # People heed the crowd ahead as much as the one around them, so the front of a jam can walk off.
         felt = torch.cat([(density[..., None] + there(density)) / 2, density[..., None]], -1)
         speed = walking_speed(felt) * p.pace[:, None] / CELL
-        want = n[..., None] * ways * (speed[:, None] * pace[..., None]).clamp(max=0.9)
+        want = n[..., None] * ways * (speed[:, None] * pace[..., None]).clamp(max=MOST)
         go, leave = want[..., :LEAVE], want[..., LEAVE]
         both = go.sum(1); both = both + back(both)                          # two-way traffic shares an opening
         go = go * (p.fits * (through[..., None] + there(through)) / 2 / (both + 1e-4)).clamp(max=1)[:, None]
@@ -169,7 +179,7 @@ class StationWorldModel(nn.Module):
         """The network's corrections for the next step: ways out, pace, room and openings, per cell."""
         p = self.plan
         with half(z):
-            k = self.nudge(torch.cat([z, p.coarse.expand(len(z), -1, -1, -1)], 1))
+            k = self.nudge(channels_last(torch.cat([z, p.coarse.expand(len(z), -1, -1, -1)], 1)))
         k = take(k.float().unflatten(1, (NUDGES, LAYERS)).flatten(2), p.at)
         odds = (p.usual + 1e-4).log() + FIRMNESS * torch.tanh(k[:, :12].unflatten(1, (2, 6)).transpose(2, 3) / FIRMNESS)
         k = (2 * torch.tanh(k[:, 12:] / 2)).exp()
@@ -178,6 +188,8 @@ class StationWorldModel(nn.Module):
     def advance(self, n, queue, due, z):
         """STEP seconds of walking, after one look at the summary."""
         plans = self.decide(z)
+        if n.is_cuda:                                           # the same, as one piece of CUDA: many times faster
+            return cuda.Walk.apply(self.plan.physics(), n, queue, due / STEP, *plans)
         for _ in range(STEP):
             n, queue, _ = self.move(n, queue, due / STEP, *plans)
         return n, queue
@@ -185,9 +197,11 @@ class StationWorldModel(nn.Module):
     def rollout(self, z, arrive, floor=None, steps=None):
         hs = list(z[:, :, :self.dim].unbind(1)); _, n, queue = self.unpack(z[:, -1]); now, out = z[:, -1], []
         for k in range(steps or arrive.shape[1]):
-            hs.append(self.jepa.predict(torch.stack(hs[-CONTEXT:], 1), arrive[:, k], self.crowding(now[:, self.dim:])))
-            # While training, the seconds in between are worked out again when needed, not stored: 60 s would not fit on a 6 GB card.
-            n, queue = checkpoint(self.advance, n, queue, arrive[:, k], torch.cat([hs[-1], now[:, self.dim:]], 1), use_reentrant=False)
+            with half(now):
+                crowding = self.crowding(channels_last(now[:, self.dim:]))
+            hs.append(self.jepa.predict(torch.stack(hs[-CONTEXT:], 1), arrive[:, k], crowding))
+            step = n, queue, arrive[:, k], torch.cat([hs[-1], now[:, self.dim:]], 1)
+            n, queue = self.advance(*step) if n.is_cuda else lean(self.advance, *step)     # our CUDA stores little; PyTorch's version would fill the memory
             now = self.pack(hs[-1], n, queue); out.append(now)
         return torch.stack(out, 1)
 

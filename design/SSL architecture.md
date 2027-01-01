@@ -216,7 +216,7 @@ So **the physics alone is only ahead at 5 s**, unlike in the corridor. It sends 
 
 - **Training.** Each training batch goes through 12 steps (60 s). Half the batches start from what is seen. The others first roll forward 5 s to 7 minutes on the model's own forecast, without training through it, and learn from the 60 s after that. Training through all 96 steps would take about eight times as long.
 - **Crushes.** The crush head gives the chance that a crush starts in each 5 s step. These add up to a chance for any time ahead, so "within 8 minutes" is never less likely than "within 60 s". The corridor models answer 30 s and 60 s as two separate questions instead.
-- **What can be scored.** Runs last 10 minutes and a crush must last 30 s to count, so an 8-minute crush forecast can only be made in the first 90 s of a run, while the station is still filling. At 4 minutes it is the first 330 s. All 129 crushes in the 261 test runs can be scored at every distance.
+- **What can be scored.** Runs last 10 minutes and a crush must last 30 s to count, so an 8-minute crush forecast can only be made in the first 90 s of a run, while the station is still filling. At 4 minutes it is the first 330 s. In the first 2,500 runs, all 129 crushes in the 261 test runs can be scored at every distance.
 - **Arrivals.** The models are told who is due at every door for the whole time ahead. Far forecasts lean on that heavily, and real timetables are much coarser, so those scores will be optimistic.
 
 Beyond 60 s, only every fourth moment of a run is scored, to save time. `--val-runs` and `--test-runs` score fewer runs, for quick comparisons. They take the first runs of each split, never training runs, and save apart from the full scores.
@@ -232,11 +232,14 @@ Beyond 60 s, only every fourth moment of a run is scored, to save time. `--val-r
 | Encoder blocks, by stage | 1 / 2 / 2 | 2 / 3 / 4 |
 | Projector width | 128 | 256 |
 | Predictor | 96 wide, 4 blocks | 256 wide, 6 blocks |
-| Trainable values | 0.97 million | 10.0 million |
+| Head counts from a summary | 2 hidden layers of 256 | the same |
+| Trainable values | 1.04 million | 10.1 million |
 
-To fit on a 6 GB card, the large one works its layers out again in the backward pass instead of storing them, which gives the same result. **It is not clear that it will do better.** With 1,000 runs and one seed, the small one was best on validation runs halfway through its 2,000 steps, with and without pre-training, and got worse after that. That suggests too few runs, not too small a network, so the large one should get all of them.
+To fit on a 6 GB card, the large one works its layers out again in the backward pass instead of storing them, which gives the same result. It has not been compared with the small one yet. More values need more runs, so it should get all of them.
 
 Map filters run in half precision on a graphics card, for both models alike; the physics does not.
+
+**Speed.** On an NVIDIA card two parts run as our own CUDA, in `crowdssl/cuda.py`, with gradients written by hand: the physics (`station_move.cu`) and the small layers between the filters (`layers.cu`). PyTorch's own versions stay in use on a processor, and the tests compare the two. Nothing about the models changes, and the gradients are as close to full precision as before.
 
 ## 7. Order of work
 

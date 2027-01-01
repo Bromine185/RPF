@@ -4,6 +4,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
+from . import cuda
 from .data import PATCH, SCALE
 
 CONTEXT = 4         # past summaries the predictor sees, STEP seconds apart
@@ -19,6 +20,18 @@ class Norm(nn.GroupNorm):
             return F.group_norm(x, self.num_groups, self.weight.to(x.dtype), self.bias.to(x.dtype), self.eps)
 
 
+def channels_last(x):
+    """The layout our fast layers want, where filters run in half precision on the graphics card."""
+    return x.contiguous(memory_format=torch.channels_last) if x.is_cuda and torch.is_autocast_enabled("cuda") else x
+
+
+def bare(f, x):
+    """The filter f without its bias. One cell wide, it is a matrix product, which is a little faster."""
+    if f.kernel_size == (1, 1):
+        return F.linear(x.permute(0, 2, 3, 1), f.weight.flatten(1)).permute(0, 3, 1, 2)
+    return F.conv2d(x, f.weight, None, f.stride, f.padding, groups=f.groups)
+
+
 class Block(nn.Module):
     """ConvNeXt-style block."""
     def __init__(self, c):
@@ -27,7 +40,11 @@ class Block(nn.Module):
                                  nn.Conv2d(c, 4 * c, 1), nn.GELU(), nn.Conv2d(4 * c, c, 1))
 
     def forward(self, x):
-        return x + self.net(x)
+        if not cuda.fits(x):
+            return x + self.net(x)
+        wide, norm, up, _, down = self.net                      # the same, without turning the map round or passing over it again for each bias
+        h = cuda.NormLayer.apply(bare(wide, x), wide.bias, norm.weight, norm.bias, norm.eps, 0)
+        return cuda.AddLayer.apply(x, bare(down, cuda.GeluLayer.apply(bare(up, h), up.bias)), down.bias)
 
 
 def lean(f, *x):
@@ -79,10 +96,18 @@ class Predictor(nn.Module):
 
     def step(self, zs, told, more=0):
         """told: maps of who is due and of the floor; more: anything to add to the first layer."""
-        h = self.inp(torch.cat([zs.flatten(1, 2), told], 1)) + more
+        h = self.inp(channels_last(torch.cat([zs.flatten(1, 2), told], 1))) + more
+        fast = cuda.fits(h)
         for b in self.blocks:
-            h = h + b(h)
+            h = self.fast(b, h) if fast else h + b(h)
         return zs[:, -1] + self.out(h)
+
+    def fast(self, b, h):
+        """h + b(h) in fewer passes over the map."""
+        n1, _, c1, n2, _, c2 = b
+        x = bare(c1, cuda.NormLayer.apply(h, None, n1.weight, n1.bias, n1.eps, 1))
+        x = bare(c2, cuda.NormLayer.apply(x, c1.bias, n2.weight, n2.bias, n2.eps, 1))
+        return cuda.AddLayer.apply(h, x, c2.bias)
 
 
 class CrushHead(nn.Module):

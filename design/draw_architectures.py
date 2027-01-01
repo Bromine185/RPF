@@ -140,7 +140,7 @@ height = TOP + FOOT + len(LANES) * (LANE + GAP)
 fig, ax = plt.subplots(figsize=(20, height / 10), dpi=130)
 ax.set_xlim(0, WIDTH); ax.set_ylim(0, height); ax.axis("off"); fig.subplots_adjust(0, 0, 1, 1)
 ax.text(4, height - 6, "How many people will be in each part of the corridor or station?", fontsize=26, weight="bold", color=INK, va="center")
-ax.text(4, height - 11.5, "The models we have built so far. All were tested on the corridor; the world model also has a version for Trichy station, not trained yet.",
+ax.text(4, height - 11.5, "The models we have built so far. All were tested on the corridor; the world model also has a version for Trichy station.",
         fontsize=14, color=GREY, va="center")
 y = height - TOP + 7
 box(4, y, 62, 20, BLUE, "Seen: the last 4 snapshots, 5 s apart", "corridor split into 75 patches of 4 m × 4 m;\neach has its head count, movement along and across,\nand the balance of right- and left-walkers")

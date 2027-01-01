@@ -49,17 +49,12 @@ def available():
     return torch.cuda.is_available() and not torch.version.hip
 
 
-@functools.lru_cache(maxsize=None)
-def _kernels(defines, file, *names):
-    """Compile gpu_rules.cu and one more file with the compiler that comes with PyTorch, so no CUDA toolkit is needed."""
+def compile_kernels(source, file, names):
+    """Compile CUDA source with the compiler that comes with PyTorch, so no CUDA toolkit is needed. file: its name, for messages."""
     import torch
     from torch.cuda._utils import _cuda_load_module, _get_nvrtc_library
     torch.cuda.init()
     lib, program, size = _get_nvrtc_library(), ctypes.c_void_p(), ctypes.c_size_t()
-    source = defines
-    for part in ("gpu_rules.cu", file):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), part), encoding="utf-8") as f:
-            source += f'#line 1 "{part}"\n' + f.read()
     card = torch.cuda.get_device_properties()
     options = (ctypes.c_char_p * 1)(f"--gpu-architecture=compute_{card.major}{card.minor}".encode())
     failed = lib.nvrtcCreateProgram(ctypes.byref(program), source.encode(), file.encode(), 0, None, None) \
@@ -71,6 +66,18 @@ def _kernels(defines, file, *names):
     lib.nvrtcGetPTXSize(program, ctypes.byref(size)); code = ctypes.create_string_buffer(size.value)
     lib.nvrtcGetPTX(program, code); lib.nvrtcDestroyProgram(ctypes.byref(program))
     return _cuda_load_module(code.raw, list(names))
+
+
+def read_source(path):
+    with open(path, encoding="utf-8") as f:
+        return f'#line 1 "{os.path.basename(path)}"\n' + f.read()
+
+
+@functools.lru_cache(maxsize=None)
+def _kernels(defines, file, *names):
+    """The kernels in gpu_rules.cu and one more file."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return compile_kernels(defines + "".join(read_source(os.path.join(here, part)) for part in ("gpu_rules.cu", file)), file, names)
 
 
 def _defines(c, refill, **sizes):

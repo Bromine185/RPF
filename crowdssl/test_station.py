@@ -8,9 +8,9 @@ import torch
 from crowdsim.engine import make_config, make_layout, random_settings
 from crowdsim.graph import save
 from crowdsim.station import StationSimulation
-from . import station_train
+from . import cuda, station_train
 from .data import NEVER
-from .model import CONTEXT, Norm, ROLLOUT, ssl_loss
+from .model import Block, CONTEXT, Norm, Predictor, ROLLOUT, ssl_loss
 from .station_data import BACK, CELL, FIELDS, LEAVE, LINK, coarsen, floor, from_bytes, pack, split_of, to_bytes, ways
 from .station_model import StationCrush, StationModel, StationWorldModel
 
@@ -121,6 +121,11 @@ class Models(unittest.TestCase):
         for name, q in [*m.named_parameters(), *c.named_parameters()]:
             self.assertTrue(not q.requires_grad or q.grad is not None and q.grad.abs().sum() > 0, name)
 
+    def test_head_counts_only_on_the_floor(self):
+        m = StationModel(); z = torch.randn(2, 3, 32, *m.plan.patches); n = m.count(z); self.assertEqual(n.shape, (2, 3, 3, *m.plan.patches))
+        self.assertEqual(float(n[..., m.plan.mask == 0].detach().abs().max()), 0); i = tuple(m.plan.mask.nonzero()[40])
+        self.assertTrue(torch.allclose(n[1, 2][(slice(None), *i)], m.people(z[1, 2][(slice(None), *i)][None, :, None, None])[0, :, 0, 0] * 10, atol=1e-4))
+
     def test_jepa_learns_from_unlabelled_runs(self):
         m = StationModel(); torch.nn.init.normal_(m.predictor.out.weight, std=.01); g, a = self.D.grids([1], [0], CONTEXT + ROLLOUT), self.D.arrivals([1], [0], CONTEXT + ROLLOUT)
         ssl_loss(m, g, a, None, per_window=32, directions=16)[0].backward()
@@ -133,6 +138,42 @@ class Models(unittest.TestCase):
             for m, close in ((self.m.jepa, 1e-5), (self.m, 0.05)):        # the world model spreads a queue evenly over a patch's doors at each join
                 z = m.encode(g); whole, parts = m.rollout(z, a), station_train.ahead(m, z, a)
                 self.assertLess(float((whole[:, -CONTEXT:] - parts).abs().max()), close)
+
+
+@unittest.skipUnless(torch.cuda.is_available(), "needs an NVIDIA card")
+class Cuda(unittest.TestCase):
+    """Our CUDA code against the PyTorch code it stands in for: results and every gradient."""
+    def same(self, a, b, close):
+        for k, (x, y) in enumerate(zip(a, b, strict=True)):
+            self.assertGreater(float(y.abs().max()), 0, k); self.assertLess(float((x.double() - y.double()).norm() / y.double().norm()), close, k)
+
+    def test_physics(self):
+        torch.manual_seed(0); m = StationWorldModel().cuda(); p = m.plan; W, r = len(p.area), lambda *n: torch.rand(*n, device="cuda")
+        n = r(2, 2, W) * 20 * (r(2, 2, W) < .5) * p.area.clamp(max=4) / 4; queue, due = r(2, 2, W) * 4 * p.door, r(2, 2, W) * p.door          # empty, busy and packed cells
+        ways = (r(2, 2, W, 6) * p.open).clamp(min=1e-6); given = n, queue, ways / ways.sum(-1, keepdim=True), r(2, 2, W) * 3, r(2, W) + .3, r(2, W) + .3
+        def slow(n, queue, *plans):
+            for _ in range(station_train.STEP):
+                n, queue, _ = m.move(n, queue, due, *plans)
+            return n, queue
+        got = []
+        for f in (lambda n, queue, *plans: cuda.Walk.apply(p.physics(), n, queue, due, *plans), slow):
+            x = [v.clone().requires_grad_() for v in given]; out = f(*x)
+            sum((o * torch.sin(torch.arange(o.numel(), device="cuda").view_as(o))).sum() for o in out).backward(); got.append([*(o.detach() for o in out), *(v.grad for v in x)])
+        self.same(*got, 1e-5)
+
+    def test_layers(self):
+        for m, f, shape in ((Block(24), lambda m, x: m(x), (3, 24, 30, 21)), (Predictor(8, 40, 2, told=3), lambda m, x: m.step(x.unflatten(1, (CONTEXT, 8)).float(), x[:, :3]), (3, 32, 30, 21))):
+            torch.manual_seed(0); m = m.cuda().to(memory_format=torch.channels_last); got = []
+            for q in m.parameters():
+                torch.nn.init.normal_(q, .1, .3)
+            x0 = (torch.randn(shape, device="cuda") + .5).bfloat16().to(memory_format=torch.channels_last)
+            for fast in (True, False):                          # the second in full precision
+                x = (x0 if fast else x0.float()).clone(memory_format=torch.preserve_format).requires_grad_(); m.zero_grad()
+                with torch.autocast("cuda", torch.bfloat16, enabled=fast), mock.patch.object(cuda.NormLayer, "apply", wraps=cuda.NormLayer.apply) as used:
+                    y = f(m, x)
+                self.assertEqual(used.called, fast)
+                (y.float() * torch.sin(torch.arange(y.numel(), device="cuda").view_as(y))).sum().backward(); got.append([y.detach(), x.grad, *(q.grad for q in m.parameters())])
+            self.same(*got, 0.03)                               # half precision keeps about 2 to 3 digits
 
 
 class Large(unittest.TestCase):
