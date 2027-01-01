@@ -16,7 +16,7 @@ from .evaluate import SETTLE, alarm_level, score_crush, starts
 from .model import CONTEXT, ROLLOUT, ssl_loss
 from .report import crush_gain, people_gain
 from .station_data import CELL, LAYERS, coarsen, floor, saved_runs, split_of
-from .station_model import StationCrush, StationModel, StationWorldModel
+from .station_model import SIZES, StationCrush, StationModel, StationWorldModel
 from .train import KEEP
 from .world_model import COUNT
 
@@ -40,7 +40,14 @@ class Runs:
             raise SystemExit("All runs must be equally long")
         split = np.array([split_of(int(r["seed"])) for r in self.list])
         self.runs = {k: np.flatnonzero(split == k) for k in SPLITS}
-        self.onset = np.array([int(r["onset"]) for r in self.list])
+        self.onset = np.array([int(r["onset"]) for r in self.list]); self.score_only()
+
+    def score_only(self, val=None, test=None):
+        """Score on the first so many validation and test runs; all by default. Returns the ending of the score files:
+        scores from different runs are kept apart and never compared."""
+        n = {k: min(v or len(self.runs[k]), len(self.runs[k])) for k, v in (("val", val), ("test", test))}
+        self.scored = {k: self.runs[k][:v] for k, v in n.items()}
+        return "-test.json" if all(v == len(self.runs[k]) for k, v in n.items()) else f"-test-{n['val']}val-{n['test']}test.json"
 
     def grids(self, runs, first, length):
         """(B, length, 12, X, Y)"""
@@ -160,7 +167,7 @@ def forecast(model, crush, D, r, together=4):
 
 def score(model, crush, D):
     """Scores on the test runs; alarm levels are set on the validation runs. Also for 'nothing changes'."""
-    model.eval(); crush.eval(); val, test = D.runs["val"], D.runs["test"]; hs, ws = possible(D.T)
+    model.eval(); crush.eval(); val, test = D.scored["val"], D.scored["test"]; hs, ws = possible(D.T)
     risk = [forecast(model, crush, D, r)[2] for r in val]
     limit = {w: alarm_level(np.stack([q[w] for q in risk]), D.onset[val], moments(D.T, w), D.T, (w,)) for w in ws}
     add = {h: [] for h in hs}; risk = []                            # per run: both errors, then sum, sum of squares and number of the truth
@@ -179,8 +186,8 @@ def score(model, crush, D):
                 crush_scores={str(w * STEP): p.tolist() for w, p in risk.items()}), still
 
 
-def make(stage, dev):
-    model = (StationWorldModel if stage == "world" else StationModel)().to(dev)
+def make(stage, dev, size="1m"):
+    model = (StationWorldModel if stage == "world" else StationModel)(size).to(dev, memory_format=torch.channels_last)        # the layout the card's filters use
     return model, StationCrush(model.out_dim).to(dev)
 
 
@@ -189,7 +196,7 @@ def train(stage, a, D, trial=0):
     path, sup = os.path.join(a.out, f"{stage}-s{a.seed}"), stage != "ssl"
     if D.dev == "cuda":
         torch.cuda.reset_peak_memory_stats()
-    torch.manual_seed(a.seed); model, crush = make(stage, D.dev); jepa = model.jepa if stage == "world" else model
+    torch.manual_seed(a.seed); model, crush = make(stage, D.dev, a.size); jepa = model.jepa if stage == "world" else model
     if stage in PRETRAINED and not trial:
         jepa.load_state_dict(torch.load(os.path.join(a.out, f"ssl-s{a.seed}.pt"), map_location=D.dev, weights_only=True)["model"])
     nets = nn.ModuleList([model, crush]); learn = [p for p in nets.parameters() if p.requires_grad]
@@ -237,11 +244,11 @@ def save(what, path):
     torch.save(what, path + ".tmp"); os.replace(path + ".tmp", path)
 
 
-def table(out, D):
+def table(out, D, ending="-test.json"):
     """All models side by side, with 90% ranges for the differences."""
-    S = {k: json.load(open(os.path.join(out, k))) for k in sorted(os.listdir(out)) if k.endswith("-test.json")}
+    S = {k: json.load(open(os.path.join(out, k))) for k in sorted(os.listdir(out)) if k.endswith(ending)}
     got = {m: [v["scores"] for k, v in S.items() if k.startswith(m)] for m in ("tune", "sup", "world")}; got = {m: q for m, q in got.items() if q}
-    test, (hs, ws) = D.runs["test"], possible(D.T); time_ = lambda h: f"{h * STEP} s" if h < 12 else f"{h * STEP // 60} min"
+    test, (hs, ws) = D.scored["test"], possible(D.T); time_ = lambda h: f"{h * STEP} s" if h < 12 else f"{h * STEP // 60} min"
     def rows(title, steps, cells):
         print(f"\n{title}\n\n| Forecast | " + " | ".join(map(time_, steps)) + " |\n|" + "---|" * (len(steps) + 1))
         for name, f in cells:
@@ -269,13 +276,20 @@ def options():
     p.add_argument("--lr", type=float, default=1e-3); p.add_argument("--lam", type=float, default=0.5); p.add_argument("--seed", type=int, default=0)
     p.add_argument("--checks", type=int, default=32, help="validation batches per check")
     p.add_argument("--stages", nargs="+", choices=STAGES, default=list(STAGES), help="ssl: JEPA pre-training, which tune and world need; tune: JEPA fine-tuning; sup: the same network on labels alone; world: world model")
+    p.add_argument("--val-runs", type=int, help="score with only the first so many validation runs, which set the alarm level; default all")
+    p.add_argument("--test-runs", type=int, help="score on only the first so many test runs; default all")
+    p.add_argument("--no-score", action="store_true", help="only train. Run again without it to score what is trained")
+    p.add_argument("--size", choices=SIZES, default="1m", help="trainable values; anything but 1m is saved in a folder of its own, --out with the size added")
     p.add_argument("--trial", action="store_true", help="time a few steps of each stage and save nothing")
     return p
 
 
 def main(argv=None, runs=None):
     """runs: packed runs from anywhere (see station_data.pack); by default those saved in --runs."""
-    a = options().parse_args(argv); dev = "cuda" if torch.cuda.is_available() else "cpu"
+    a = options().parse_args(argv)
+    if any(n is not None and n < 1 for n in (a.val_runs, a.test_runs)):
+        raise SystemExit("--val-runs and --test-runs must be at least 1; to skip scoring, use --no-score")
+    a.out += "" if a.size == "1m" else "-" + a.size; dev = "cuda" if torch.cuda.is_available() else "cpu"
     if runs is None and not a.runs:
         raise SystemExit("Say where the runs are: --runs data/<folder>")
     D = Runs(saved_runs(a.runs) if runs is None else runs, dev)
@@ -289,19 +303,19 @@ def main(argv=None, runs=None):
         raise SystemExit("Training needs runs in all of train, val and test; make more")
     if "ssl" not in a.stages and set(PRETRAINED) & set(a.stages) and not os.path.exists(os.path.join(a.out, f"ssl-s{a.seed}.pt")):
         raise SystemExit("The JEPA pre-training comes first: add ssl to --stages")
-    os.makedirs(a.out, exist_ok=True)
+    os.makedirs(a.out, exist_ok=True); ending = D.score_only(a.val_runs, a.test_runs)
     for stage in [s for s in STAGES if s in a.stages]:
         path = os.path.join(a.out, f"{stage}-s{a.seed}")
         if not os.path.exists(path + ".pt"):
             train(stage, a, D)
-        if stage != "ssl" and not os.path.exists(path + "-test.json"):
-            model, crush = make(stage, dev); q = torch.load(path + ".pt", map_location=dev, weights_only=True)
+        if stage != "ssl" and not a.no_score and not os.path.exists(path + ending):
+            model, crush = make(stage, dev, a.size); q = torch.load(path + ".pt", map_location=dev, weights_only=True)
             model.load_state_dict(q["model"]); crush.load_state_dict(q["crush"]); scores, still = score(model, crush, D)
-            with open(path + "-test.json.tmp", "w") as f:
+            with open(path + ending + ".tmp", "w") as f:
                 json.dump({"args": vars(a), "best_step": q["best_step"], "scores": dict(test=scores), "nothing changes": still}, f)
-            os.replace(path + "-test.json.tmp", path + "-test.json")
-    if any(f.endswith("-test.json") for f in os.listdir(a.out)):
-        table(a.out, D)
+            os.replace(path + ending + ".tmp", path + ending)
+    if not a.no_score and any(f.endswith(ending) for f in os.listdir(a.out)):
+        table(a.out, D, ending)
 
 
 if __name__ == "__main__":

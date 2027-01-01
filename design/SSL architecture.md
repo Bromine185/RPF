@@ -194,7 +194,7 @@ Written before any test run was scored.
 >
 > The crush rule is NOT fitted to Indian conditions, and two-way flow through a gap may be too slow in the simulator. Good scores here mean the model predicts *the simulator's* crushes, not real ones.
 
-## 6c. Trichy station (code ready, not trained yet)
+## 6c. Trichy station
 
 Two models are compared on 10-minute station runs: the JEPA, fine-tuned on labels, and the physics-guided world model. Both start from the same self-supervised weights. The JEPA's network is also trained on labels alone, from random weights, to show whether pre-training adds anything. All training runs have labels.
 
@@ -219,9 +219,22 @@ So **the physics alone is only ahead at 5 s**, unlike in the corridor. It sends 
 - **What can be scored.** Runs last 10 minutes and a crush must last 30 s to count, so an 8-minute crush forecast can only be made in the first 90 s of a run, while the station is still filling. At 4 minutes it is the first 330 s. All 129 crushes in the 261 test runs can be scored at every distance.
 - **Arrivals.** The models are told who is due at every door for the whole time ahead. Far forecasts lean on that heavily, and real timetables are much coarser, so those scores will be optimistic.
 
-Beyond 60 s, only every fourth moment of a run is scored, to save time.
+Beyond 60 s, only every fourth moment of a run is scored, to save time. `--val-runs` and `--test-runs` score fewer runs, for quick comparisons. They take the first runs of each split, never training runs, and save apart from the full scores.
 
 **Scores** are as in section 6b, per 4 m patch and layer, on one test set. A crush counts as warned of when the alarm came at least half as far ahead as asked: 30 to 60 s, or 4 to 8 minutes. There is one station, so nothing here says how well a model would do at another.
+
+**Two sizes.** `--size 10m` has ten times the trainable values, in the same shape and the same balance between encoder and predictor. It is saved in a folder of its own.
+
+| | 1m | 10m |
+|---|---|---|
+| Summary per patch | 32 numbers | 64 |
+| Encoder width, by stage | 32 / 64 / 96 | 80 / 160 / 240 |
+| Encoder blocks, by stage | 1 / 2 / 2 | 2 / 3 / 4 |
+| Projector width | 128 | 256 |
+| Predictor | 96 wide, 4 blocks | 256 wide, 6 blocks |
+| Trainable values | 0.97 million | 10.0 million |
+
+To fit on a 6 GB card, the large one works its layers out again in the backward pass instead of storing them, which gives the same result. **It is not clear that it will do better.** With 1,000 runs and one seed, the small one was best on validation runs halfway through its 2,000 steps, with and without pre-training, and got worse after that. That suggests too few runs, not too small a network, so the large one should get all of them.
 
 Map filters run in half precision on a graphics card, for both models alike; the physics does not.
 

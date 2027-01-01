@@ -3,39 +3,59 @@ import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 from .data import PATCH, SCALE
 
 CONTEXT = 4         # past summaries the predictor sees, STEP seconds apart
 ROLLOUT = 4         # steps rolled forward in training
 
 
+class Norm(nn.GroupNorm):
+    """Stays in half precision where the filters around it do. PyTorch would go to full precision and back, which took half the time."""
+    def forward(self, x):
+        if x.dtype != torch.bfloat16:
+            return super().forward(x)
+        with torch.autocast(x.device.type, enabled=False):
+            return F.group_norm(x, self.num_groups, self.weight.to(x.dtype), self.bias.to(x.dtype), self.eps)
+
+
 class Block(nn.Module):
     """ConvNeXt-style block."""
     def __init__(self, c):
         super().__init__()
-        self.net = nn.Sequential(nn.Conv2d(c, c, 7, padding=3, groups=c), nn.GroupNorm(1, c),
+        self.net = nn.Sequential(nn.Conv2d(c, c, 7, padding=3, groups=c), Norm(1, c),
                                  nn.Conv2d(c, 4 * c, 1), nn.GELU(), nn.Conv2d(4 * c, c, 1))
 
     def forward(self, x):
         return x + self.net(x)
 
 
+def lean(f, *x):
+    """f(*x), worked out again in the backward pass instead of stored: the same result with far less memory, but slower."""
+    return checkpoint(f, *x, use_reentrant=False) if torch.is_grad_enabled() else f(*x)
+
+
 class Encoder(nn.Module):
     """Grid (B, 4, X, Y) -> summary z (B, dim, X/4, Y/4). A floor mask marks walkable cells.
 
     The station has more channels and 2 m cells: then `shrink` is 1, as a patch is only 2 cells wide."""
-    def __init__(self, dim=32, width=32, scale=SCALE, floor=1, shrink=2):
+    lean = False
+
+    def __init__(self, dim=32, width=32, scale=SCALE, floor=1, shrink=2, depths=(1, 2, 2), project=128):
         super().__init__()
-        w = width
+        w = width; blocks = lambda n, c: (Block(c) for _ in range(n))
         self.register_buffer("scale", torch.as_tensor(scale)[:, None, None])
         self.body = nn.Sequential(
-            nn.Conv2d(len(scale) + floor, w, 3, padding=1), Block(w),
-            nn.Conv2d(w, 2 * w, 2, 2), Block(2 * w), Block(2 * w),
-            nn.Conv2d(2 * w, 3 * w, shrink, shrink), Block(3 * w), Block(3 * w))
-        self.project = nn.Sequential(nn.Conv2d(3 * w, 128, 1), nn.BatchNorm2d(128), nn.GELU(), nn.Conv2d(128, dim, 1))
+            nn.Conv2d(len(scale) + floor, w, 3, padding=1), *blocks(depths[0], w),
+            nn.Conv2d(w, 2 * w, 2, 2), *blocks(depths[1], 2 * w),
+            nn.Conv2d(2 * w, 3 * w, shrink, shrink), *blocks(depths[2], 3 * w))
+        self.project = nn.Sequential(nn.Conv2d(3 * w, project, 1), nn.BatchNorm2d(project), nn.GELU(), nn.Conv2d(project, dim, 1))
 
     def forward(self, g, floor):
-        return self.project(self.body(torch.cat([g / self.scale, floor], 1)))
+        x = torch.cat([g / self.scale, floor], 1)
+        for layer in self.body:
+            x = lean(layer, x) if self.lean else layer(x)
+        return self.project(x)
 
 
 class Predictor(nn.Module):
@@ -44,8 +64,8 @@ class Predictor(nn.Module):
         super().__init__()
         self.inp = nn.Conv2d(CONTEXT * dim + told, width, 1)
         self.blocks = nn.ModuleList(nn.Sequential(
-            nn.GroupNorm(1, width), nn.GELU(), nn.Conv2d(width, width, 3, padding=1),
-            nn.GroupNorm(1, width), nn.GELU(), nn.Conv2d(width, width, 3, padding=1)) for _ in range(depth))
+            Norm(1, width), nn.GELU(), nn.Conv2d(width, width, 3, padding=1),
+            Norm(1, width), nn.GELU(), nn.Conv2d(width, width, 3, padding=1)) for _ in range(depth))
         self.out = nn.Conv2d(width, dim, 1)
         nn.init.zeros_(self.out.weight); nn.init.zeros_(self.out.bias)   # starts as "nothing changes"
 

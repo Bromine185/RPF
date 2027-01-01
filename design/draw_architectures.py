@@ -121,7 +121,7 @@ def physics(y):
 def world(y):
     c = PURPLE
     lane(y, c, "Physics-guided world model", "A pre-trained network senses how the crowd behaves; physics keeps count of the people. Starts as plain physics.",
-         "about 1.0 million trainable values")
+         "about 1.0 million trainable values (station: 1 or 10 million)")
     m = y + 14
     box(8, m - 6.8, 32, 13.6, c, "Read the 4 snapshots", "first learns from runs without labels,\nby predicting its own next summary\n→ 32 hidden notes per patch", size=13, small=10.5)
     ax.add_patch(FancyBboxPatch((47, y + 2.2), 109, LANE - 13.4, boxstyle="round,pad=0,rounding_size=1.2", fc="#faf8fd", ec=c[1], lw=1.4, ls=(0, (4, 2.5)), zorder=.5))

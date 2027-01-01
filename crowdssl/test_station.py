@@ -1,6 +1,7 @@
 """python -m unittest crowdssl.test_station   (needs PyTorch)"""
-import contextlib, io, json, os, tempfile, unittest
+import argparse, contextlib, io, json, os, tempfile, unittest
 from dataclasses import asdict
+from pathlib import Path
 from unittest import mock
 import numpy as np
 import torch
@@ -9,7 +10,7 @@ from crowdsim.graph import save
 from crowdsim.station import StationSimulation
 from . import station_train
 from .data import NEVER
-from .model import CONTEXT, ROLLOUT, ssl_loss
+from .model import CONTEXT, Norm, ROLLOUT, ssl_loss
 from .station_data import BACK, CELL, FIELDS, LEAVE, LINK, coarsen, floor, from_bytes, pack, split_of, to_bytes, ways
 from .station_model import StationCrush, StationModel, StationWorldModel
 
@@ -134,6 +135,31 @@ class Models(unittest.TestCase):
                 self.assertLess(float((whole[:, -CONTEXT:] - parts).abs().max()), close)
 
 
+class Large(unittest.TestCase):
+    def test_size_and_that_working_layers_out_again_changes_nothing(self):
+        D = station_train.Runs([made_up(k, people=3000) for k in range(2)], "cpu"); got = []
+        for lean in (True, False):
+            torch.manual_seed(0); m = StationModel("10m"); self.assertTrue(m.encoder.lean); m.encoder.lean = lean
+            torch.nn.init.normal_(m.predictor.out.weight, std=.01)
+            loss = m.count(m.rollout(m.encode(D.grids([0], [0], CONTEXT)), D.arrivals([0], [CONTEXT - 1], 2))).square().mean(); loss.backward()
+            got.append([loss.detach(), *(p.grad for p in m.parameters())])
+        self.assertAlmostEqual(sum(p.numel() for p in m.parameters()) / 1e6, 10, delta=0.1)
+        self.assertGreater(float(got[0][1].abs().max()), 0)
+        self.assertTrue(all(torch.allclose(a, b, rtol=1e-3, atol=1e-5) for a, b in zip(*got)))
+
+    def test_half_precision_norm_matches_full(self):
+        n = Norm(1, 8); torch.nn.init.normal_(n.weight); torch.nn.init.normal_(n.bias); x = torch.randn(2, 8, 9, 5).bfloat16()
+        out = n(x); self.assertEqual(out.dtype, torch.bfloat16); self.assertLess(float((out.float() - n(x.float())).detach().abs().max()), 0.05)
+
+    def test_sizes_are_saved_apart(self):
+        with mock.patch.object(station_train, "Runs", side_effect=RuntimeError), mock.patch.object(station_train, "options") as o:
+            for size, out in (("1m", "x"), ("10m", "x-10m")):
+                a = o.return_value.parse_args.return_value = argparse.Namespace(size=size, out="x", runs=None, val_runs=None, test_runs=None)
+                with self.assertRaises(RuntimeError):
+                    station_train.main([], [])
+                self.assertEqual(a.out, out)
+
+
 class FarAhead(unittest.TestCase):
     def test_targets_match_the_run(self):
         train = [s for s in range(60) if split_of(s) == "train"][:3]
@@ -189,6 +215,17 @@ class Training(unittest.TestCase):
             with open(os.path.join(a, "world-s0-test.json")) as f:
                 people = json.load(f)["scores"]["test"]["people"]
             self.assertTrue(all(np.isfinite(v["r2"]) for v in people.values()))
+            # Scoring later, or on fewer runs, leaves the full scores alone and uses the same numbers for the runs it does score.
+            c = os.path.join(d, "quick"); read = lambda end: Path(a, "tune-s0-test" + end).read_text(); full = read(".json"); quick = ["--test-runs", "1", "--stages", "ssl", "tune"]
+            station_train.main([*args(c), *quick, "--no-score"], runs()); self.assertEqual(sorted(os.listdir(c)), ["ssl-s0.pt", "tune-s0.pt"])
+            for k in (a, c):
+                station_train.main([*args(k), *quick], runs())
+            self.assertEqual(sorted(os.listdir(c)), ["ssl-s0.pt", "tune-s0-test-2val-1test.json", "tune-s0.pt"])
+            self.assertEqual(read(".json"), full)
+            few, every = (json.loads(read(k))["scores"]["test"] for k in ("-2val-1test.json", ".json"))
+            self.assertEqual(few["people"]["60"]["run_error"], every["people"]["60"]["run_error"][:1]); self.assertEqual(few["crush_scores"]["60"], every["crush_scores"]["60"][:1])
+            with self.assertRaises(SystemExit):
+                station_train.main([*args(c), "--test-runs", "0"], runs())
         for a, b in (("world", "tune"), ("tune", "sup"), ("world", "sup")):
             self.assertIn(f"{station_train.STAGES[a]} - {station_train.STAGES[b]}, with", said.getvalue())
 

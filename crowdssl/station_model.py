@@ -13,7 +13,7 @@ from torch import nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 from .data import PATCH, SCALE, STEP
-from .model import CONTEXT, CrushHead, Encoder, Model, Predictor
+from .model import CONTEXT, CrushHead, Encoder, Model, Predictor, lean
 from .station_data import BACK, CELL, EAST, FLOW, LAYERS, LEAVE, NORTH, SOUTH, WEST, ways
 from .world_model import COUNT, FULL, walking_speed, zero
 
@@ -29,6 +29,11 @@ def grid(values, at, shape):
     """Values per cell (..., cells) -> (..., layers, x, y)."""
     out = values.new_zeros(*values.shape[:-1], int(np.prod(shape)))
     return out.index_copy(-1, at, values).unflatten(-1, shape)
+
+
+def take(v, i):
+    """v[..., i]. Its gradient is several times faster to work out than PyTorch's for v[..., i], and the same."""
+    return v.index_select(-1, i.flatten()).unflatten(-1, i.shape)
 
 
 class Plan(nn.Module):
@@ -61,17 +66,23 @@ def half(v):
     return torch.autocast(v.device.type, torch.bfloat16, enabled=v.device.type == "cuda")
 
 
-def jepa_parts(dim):
+# Trainable values, about. 10m: 2.5 times as wide and about 1.5 times as deep, with twice the summary and the same shape.
+SIZES = {"1m": dict(dim=32, width=32, depths=(1, 2, 2), project=128, pred_width=96, pred_depth=4),
+         "10m": dict(dim=64, width=80, depths=(2, 3, 4), project=256, pred_width=256, pred_depth=6)}
+
+
+def jepa_parts(size):
     """Encoder and predictor, as in the corridor but for 2 m cells, three layers and the station plan."""
-    scale = np.repeat(SCALE * CELL, LAYERS).astype(np.float32)
-    return Encoder(dim, scale=scale, floor=PLAN, shrink=PATCH // CELL // 2), Predictor(dim, told=2 + PLAN)
+    scale = np.repeat(SCALE * CELL, LAYERS).astype(np.float32); s = SIZES[size]
+    e = Encoder(s["dim"], s["width"], scale, PLAN, PATCH // CELL // 2, s["depths"], s["project"]); e.lean = size != "1m"      # else 6 GB is too little
+    return e, Predictor(s["dim"], s["pred_width"], s["pred_depth"], told=2 + PLAN)
 
 
 class StationModel(Model):
     """The JEPA. encode() and rollout() take the same arguments as in the corridor; `floor` is not needed."""
-    def __init__(self, dim=32):
-        nn.Module.__init__(self)
-        self.out_dim, self.plan = dim, Plan(); self.encoder, self.predictor = jepa_parts(dim)
+    def __init__(self, size="1m"):
+        nn.Module.__init__(self); dim = SIZES[size]["dim"]
+        self.out_dim, self.plan = dim, Plan(); self.encoder, self.predictor = jepa_parts(size)
         self.walkable = float(self.plan.mask.mean()); self.people = nn.Conv2d(dim, LAYERS, 1)
 
     def occupied(self, g):
@@ -88,7 +99,7 @@ class StationModel(Model):
         """zs: the last CONTEXT summaries; arrive: (B, 2, cells). The summary one step later."""
         told = torch.cat([self.plan.due(arrive) / DUE, self.plan.coarse.expand(len(arrive), -1, -1, -1)], 1)
         with half(zs):
-            z = self.predictor.step(zs, told, more)
+            z = lean(self.predictor.step, zs, told, more) if self.encoder.lean else self.predictor.step(zs, told, more)
         return z.float() * self.plan.mask
 
     def rollout(self, z, arrive, floor=None, steps=None):
@@ -105,10 +116,10 @@ class StationModel(Model):
 class StationWorldModel(nn.Module):
     """The JEPA senses how the crowd behaves, physics keeps count. A summary holds the hidden state, the people
     in each cell (off a train, from the street), and the queues at the doors. Starts as plain physics."""
-    def __init__(self, dim=32, width=64):
-        super().__init__()
+    def __init__(self, size="1m", width=64):
+        super().__init__(); dim = SIZES[size]["dim"]
         self.dim, self.out_dim = dim, dim + CROWD + 2
-        self.jepa = StationModel(dim); self.queue = nn.Conv2d(dim, 2, 1); nn.init.constant_(self.queue.bias, -3.0)
+        self.jepa = StationModel(size); self.queue = nn.Conv2d(dim, 2, 1); nn.init.constant_(self.queue.bias, -3.0)
         self.crowding = zero(nn.Conv2d(CROWD + 2, self.jepa.predictor.inp.out_channels, 1))
         self.nudge = nn.Sequential(nn.Conv2d(self.out_dim + PLAN, width, 3, padding=1), nn.GELU(), nn.Conv2d(width, width, 1), nn.GELU(),
                                    zero(nn.Conv2d(width, NUDGES * CROWD // 2, 1)), nn.PixelShuffle(PATCH // CELL))
@@ -128,19 +139,19 @@ class StationWorldModel(nn.Module):
 
     def unpack(self, z):
         h, n, queue = z.split([self.dim, CROWD, 2], 1)
-        n = F.pixel_shuffle(n, PATCH // CELL).unflatten(1, (2, LAYERS)).flatten(2)[..., self.plan.at] * COUNT
-        return h, n, queue.flatten(2)[..., self.plan.patch] * self.plan.door_share * QUEUE
+        n = take(F.pixel_shuffle(n, PATCH // CELL).unflatten(1, (2, LAYERS)).flatten(2), self.plan.at) * COUNT
+        return h, n, take(queue.flatten(2), self.plan.patch) * self.plan.door_share * QUEUE
 
     def encode(self, g, floor=None):
         h = self.jepa.encode(g); g = g.flatten(0, 1).unflatten(1, (4, LAYERS)).flatten(2)[..., self.plan.at]
         n = torch.stack([g[:, 0] + g[:, 3], g[:, 0] - g[:, 3]], 1) / 2; f = h.flatten(0, 1)
-        queue = F.softplus(self.queue(f)).flatten(2)[..., self.plan.patch] * self.plan.door_share * QUEUE
+        queue = take(F.softplus(self.queue(f)).flatten(2), self.plan.patch) * self.plan.door_share * QUEUE
         return self.pack(f, n, queue).unflatten(0, h.shape[:2])
 
     def move(self, n, queue, due, ways, pace, room, through):
         """One second. n, queue, due: (B, 2, cells). ways: (B, 2, cells, 6), the share of people taking each way
         out; pace (B, 2, cells), room and through (B, cells) are corrections, 1 for none."""
-        p = self.plan; there = lambda v: F.pad(v, (0, 1))[..., p.next]; back = lambda v: F.pad(v.flatten(-2), (0, 1))[..., p.back]
+        p = self.plan; there = lambda v: take(F.pad(v, (0, 1)), p.next); back = lambda v: take(F.pad(v.flatten(-2), (0, 1)), p.back)
         everyone = n.sum(1); density = everyone / p.area.clamp(min=0.5)
         # People heed the crowd ahead as much as the one around them, so the front of a jam can walk off.
         felt = torch.cat([(density[..., None] + there(density)) / 2, density[..., None]], -1)
@@ -159,7 +170,7 @@ class StationWorldModel(nn.Module):
         p = self.plan
         with half(z):
             k = self.nudge(torch.cat([z, p.coarse.expand(len(z), -1, -1, -1)], 1))
-        k = k.float().unflatten(1, (NUDGES, LAYERS)).flatten(2)[..., p.at]
+        k = take(k.float().unflatten(1, (NUDGES, LAYERS)).flatten(2), p.at)
         odds = (p.usual + 1e-4).log() + FIRMNESS * torch.tanh(k[:, :12].unflatten(1, (2, 6)).transpose(2, 3) / FIRMNESS)
         k = (2 * torch.tanh(k[:, 12:] / 2)).exp()
         return odds.masked_fill(~p.open, -1e9).softmax(-1), k[:, :2], k[:, 2], k[:, 3]
